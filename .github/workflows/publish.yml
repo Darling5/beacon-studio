@@ -1,0 +1,54 @@
+name: Verify and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Darling5/place-location-beacons
+          ref: 2c5958103b37a5f9f9bee4f7002dc48c7993f78a
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm ci && npm run build
+      - run: pip install -r requirements.txt -r engine/requirements.txt pytest httpx
+      - run: python -m pytest tests -q
+      - run: python package_app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-app
+          path: beacon-studio-*.zip
+  publish:
+    if: startsWith(github.event.head_commit.message, 'Release v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-app
+      - name: Publish verified version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="v$(cat VERSION)"
+          [[ "$tag" =~ ^v[23]\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          gh release create "$tag" "beacon-studio-$tag.zip" --target "$GITHUB_SHA" --prerelease --title "Beacon Studio $tag" --notes-file "notes/$tag.md"

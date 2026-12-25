@@ -1,0 +1,54 @@
+import os,tempfile
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+tmp=tempfile.TemporaryDirectory()
+os.environ["STUDIO_DATA"]=tmp.name
+import studio,planner,atexit
+atexit.register(studio.db.dispose)
+
+@pytest.fixture
+def c():
+    return TestClient(studio.app,headers={'x-studio':'1'})
+def create(c):
+    res=c.post('/api/projects',data={'name':'测试','demo':'true'})
+    assert res.status_code==200,res.text
+    return res.json()
+def test_flow(c):
+    j=create(c)
+    path='/api/projects/'+j['id']
+    choice={'roads':['R001','R002'],'method':'BL'}
+    r=c.post(path+'/plan',json=choice)
+    assert r.status_code==200,r.text
+    pts=r.json()['points']
+    assert len(pts)==49
+    pts[0]['xy']=[44,60]
+    data=dict(points=pts,intent=choice,revision=1,reason='测试')
+    assert c.put(path,json=data).json()['revision']==2
+    assert c.put(path,json=data).status_code==409
+    assert c.get(path).json()['state']['points']==pts
+    assert c.put(path,json={**data,'revision':2,'points':pts+pts[:1]}).status_code==422
+    assert c.get(path+'/map').content[:4]==b'\x89PNG'
+def test_mixed(c):
+    path='/api/projects/'+create(c)['id']
+    v=dict(method='MIX',roads=['R001'],area=[[180,160],[500,160],[500,310],[180,310]],sites=[[190,168],[490,168],[335,305]],height=2.5)
+    assert c.post(path+'/plan',json={**v,'sites':[]}).status_code==422
+    r=c.post(path+'/plan',json=v)
+    assert r.status_code==200,r.text
+    assert len(r.json()['points'])==22
+    assert c.post(path+'/plan',json={**v,'area':[[100,370],[450,370],[410,440]]}).status_code==422
+def test_upload(c):
+    img=planner.Image.new('RGB',(400,300),'white')
+    bf=planner.io.BytesIO()
+    img.save(bf,format='PNG')
+    r=c.post('/api/projects',data={'name':'图纸'},files={'file':('floor.png',bf.getvalue())}).json()
+    path='/api/projects/'+r['id']
+    assert not r['info']['metric']
+    assert c.get(path+'/source').content==bf.getvalue()
+    assert c.post(path+'/plan',json={}).status_code==422
+    v=c.post(path+'/scale?revision=1',json={'mark':[20,10,320,10,30]}).json()
+    assert v['info']['frame'][2]==10
+    assert c.post('/api/projects',data={'name':'无效'},files={'file':('xx.exe',b'no')}).status_code==422
+def test_local(c):
+    assert TestClient(studio.app).post('/api/projects',data={'name':'test','demo':'true'}).status_code==403
+    assert c.get('/api/projects',headers={'host':'bad.invalid'}).status_code==400

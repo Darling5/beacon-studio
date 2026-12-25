@@ -1,0 +1,305 @@
+from pathlib import Path
+import os, uuid, time
+from typing import Literal
+from fastapi import FastAPI, HTTPException, UploadFile, Form, Request, Depends, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ConfigDict
+from sqlalchemy import (
+    create_engine,
+    Column,
+    String,
+    Integer,
+    JSON,
+    LargeBinary,
+    select,
+    update,
+)
+from sqlalchemy.orm import Session, declarative_base
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import planner
+
+ROOT = Path(__file__).resolve().parent
+VERSION = (ROOT / "VERSION").read_text().strip()
+DATA = Path(os.getenv("STUDIO_DATA", ROOT / "data"))
+DATA.mkdir(exist_ok=True, parents=True)
+db = create_engine(os.getenv("DATABASE_URL", "sqlite:///" + str(DATA / "projects.db")))
+Base = declarative_base()
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id = Column(String, primary_key=True)
+    org = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    ext = Column(String)
+    source = Column(LargeBinary)
+    image = Column(LargeBinary)
+    info = Column(JSON)
+    state = Column(JSON)
+    revision = Column(Integer)
+    modified = Column(Integer)
+
+
+Base.metadata.create_all(db)
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+)
+
+
+@app.middleware("http")
+async def local(req: Request, next_call):
+    if req.url.path.startswith("/api/"):
+        if req.client and req.client.host not in ("127.0.0.1", "::1", "testclient"):
+            return JSONResponse({"detail": "单机模式只接受本机访问"}, 403)
+        if req.method != "GET" and req.headers.get("x-studio") != "1":
+            return JSONResponse({"detail": "需要本地工作台请求"}, 403)
+    res = await next_call(req)
+    res.headers["Cache-Control"] = "no-store"
+    res.headers["X-Content-Type-Options"] = "nosniff"
+    res.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'"
+    )
+    return res
+
+
+def session():
+    with Session(db) as s:
+        yield s
+
+
+def actor():
+    return {"org": "local", "name": "本机", "role": "admin"}
+
+
+def require(user, action):
+    if user["role"] != "admin":
+        raise HTTPException(403, "没有操作权限")
+
+
+def get(s, user, pid):
+    p = s.get(Project, pid)
+    if p is None or p.org != user["org"]:
+        raise HTTPException(404, "未找到项目")
+    return p
+
+
+def public(p):
+    return dict(
+        id=p.id,
+        name=p.name,
+        ext=p.ext,
+        info=p.info,
+        state=p.state,
+        revision=p.revision,
+        modified=p.modified,
+    )
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
+    )
+
+
+class Site(Strict):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,48}$")
+    kind: Literal["BL", "UWB"]
+    xy: tuple[float, float]
+    floor: str = Field(min_length=1, max_length=32)
+    note: str = Field(default="", max_length=320)
+
+
+class Scale(Strict):
+    page: int = Field(default=1, ge=1)
+    unit: float | None = Field(default=None, gt=0, le=100)
+    space: str = Field(default="Model", min_length=1, max_length=80)
+    mark: tuple[float, float, float, float, float] | None = None
+
+
+class Intent(Strict):
+    goal: Literal["unknown", "zone", "track", "precise"] = "unknown"
+    preference: Literal["budget", "balanced", "accuracy"] = "balanced"
+    method: Literal["BL", "UWB", "MIX"] = "BL"
+    roads: list[str] = Field(default_factory=list, max_length=200)
+    sites: list[tuple[float, float]] = Field(default_factory=list, max_length=24)
+    area: list[tuple[float, float]] = Field(default_factory=list, max_length=150)
+    height: float = 0
+
+
+class Save(Strict):
+    notes:list[str]=Field(default_factory=list,max_length=3000)
+    revision: int
+    points: list[Site] = Field(max_length=3000)
+    intent: Intent
+    reason: str = Field(min_length=1, max_length=200)
+
+
+def checked(points, info):
+    if len({p.id for p in points}) != len(points):
+        raise HTTPException(422, "点号重复")
+    if len({(p.floor, p.xy) for p in points}) != len(points):
+        raise HTTPException(422, "同层点位重合")
+    for p in points:
+        if any(not 0 <= n < m for n, m in zip(p.xy, info["size"])):
+            raise HTTPException(422, "点位超出图幅")
+    return [p.model_dump(mode="json") for p in points]
+
+
+def save(s, user, p, rev, state, reason, **changes):
+    updated = s.execute(
+        update(Project)
+        .where(Project.id == p.id, Project.revision == rev)
+        .values(state=state, revision=rev + 1, modified=int(time.time()), **changes)
+    )
+    if not updated.rowcount:
+        raise HTTPException(409, "项目已有新版本，请保留当前草稿并重新载入")
+    s.commit()
+    return public(p)
+
+
+def process(raw, ext, settings, demo=False):
+    try:
+        return planner.parse(raw, ext, settings.model_dump(), demo)
+    except Exception as exc:
+        raise HTTPException(
+            422, "识图失败，请检查文件、标定和本机依赖。" + str(exc)[:170]
+        ) from exc
+
+
+@app.get("/api/me")
+def me(user=Depends(actor)):
+    return {**user, "version": VERSION}
+
+
+@app.get("/api/projects")
+def projects(s=Depends(session), user=Depends(actor)):
+    rows = s.execute(
+        select(
+            Project.id, Project.name, Project.modified, Project.revision, Project.state
+        )
+        .where(Project.org == user["org"])
+        .order_by(Project.modified.desc())
+    )
+    return [
+        dict(id=i, name=n, modified=m, revision=r, total=len(st["points"]))
+        for i, n, m, r, st in rows
+    ]
+
+
+@app.post("/api/projects")
+def create(
+    name: str = Form(min_length=1, max_length=96),
+    file: UploadFile | None = None,
+    settings: str = Form("{}"),
+    demo: bool = Form(False),
+    s=Depends(session),
+    user=Depends(actor),
+):
+    require(user, "create")
+    if not name.strip():
+        raise HTTPException(422, "填写项目名")
+    try:
+        options = Scale.model_validate_json(settings)
+    except ValueError:
+        raise HTTPException(422, "页码或标定格式错误")
+    if demo:
+        ext, raw = ".png", planner.sample()
+    else:
+        if not file:
+            raise HTTPException(422, "请选择平面图")
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in (".dxf", ".dwg", ".jpg", ".jpeg", ".png", ".pdf"):
+            raise HTTPException(422, "不支持该格式")
+        raw = file.file.read(128 * 1024**2 + 1)
+        if not raw or len(raw) > 128 * 1024**2:
+            raise HTTPException(422, "请选择 128 MB 以内的非空文件")
+    info, image = process(raw, ext, options, demo)
+    state = {"points": [], "intent": Intent().model_dump()}
+    p = Project(
+        id=uuid.uuid4().hex,
+        org=user["org"],
+        name=name.strip(),
+        ext=ext,
+        source=raw,
+        image=image,
+        info=info,
+        state=state,
+        revision=1,
+        modified=int(time.time()),
+    )
+    s.add(p)
+    s.commit()
+    return public(p)
+
+
+@app.get("/api/projects/{pid}")
+def read(pid: str, s=Depends(session), user=Depends(actor)):
+    return public(get(s, user, pid))
+
+
+@app.get("/api/projects/{pid}/map")
+def image(pid: str, s=Depends(session), user=Depends(actor)):
+    return Response(get(s, user, pid).image, media_type="image/png")
+
+
+@app.get("/api/projects/{pid}/source")
+def original(pid: str, s=Depends(session), user=Depends(actor)):
+    p = get(s, user, pid)
+    return Response(
+        p.source,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="original' + p.ext + '"'},
+    )
+
+
+@app.post("/api/projects/{pid}/scale")
+def calibrate(
+    pid: str, data: Scale, revision: int, s=Depends(session), user=Depends(actor)
+):
+    require(user, "create")
+    p = get(s, user, pid)
+    if p.state["points"] or p.info["demo"]:
+        raise HTTPException(409, "已有点位或示例图，请另建项目校准")
+    info, image = process(p.source, p.ext, data)
+    return save(
+        s,
+        user,
+        p,
+        revision,
+        dict(points=[], intent=Intent().model_dump()),
+        "重新标定",
+        info=info,
+        image=image,
+    )
+
+
+@app.post("/api/projects/{pid}/plan")
+def calculate(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
+    require(user, "plan")
+    p = get(s, user, pid)
+    for xy in data.sites + data.area:
+        if any(not 0 <= n < m for n, m in zip(xy, p.info["size"])):
+            raise HTTPException(422, "范围超出图纸")
+    try:
+        pts, notes = planner.generate(
+            p.info, data.roads, data.method, data.sites, data.height, data.area
+        )
+        return dict(points=checked([Site(**v) for v in pts], p.info), notes=notes)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.put("/api/projects/{pid}")
+def edit(pid: str, data: Save, s=Depends(session), user=Depends(actor)):
+    require(user, "edit")
+    p = get(s, user, pid)
+    state = dict(
+        points=checked(data.points, p.info), intent=data.intent.model_dump(mode="json"),notes=data.notes
+    )
+    return save(s, user, p, data.revision, state, data.reason)
+
+
+if (ROOT / "dist").is_dir():
+    app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="web")
