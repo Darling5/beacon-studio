@@ -14,9 +14,11 @@ with zipfile.ZipFile(
     for name in [
         "VERSION",
         "README.md",
+        "EVALUATION.md",
         "requirements.txt",
         "studio.py",
         "planner.py",
+        "evaluate.py",
         "run.py",
         "accounts.py",
         "reports.py",

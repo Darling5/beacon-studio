@@ -151,6 +151,7 @@ class Trace(Strict):
 
 
 class Intent(Strict):
+    widths: dict[str, float] = Field(default_factory=dict, max_length=200)
     traces: list[Trace] = Field(default_factory=list, max_length=50)
     useExperience: bool = False
     goal: Literal["unknown", "zone", "track", "precise"] = "unknown"
@@ -351,6 +352,14 @@ def calibrate(
     )
 
 
+@app.post("/api/projects/{pid}/guide")
+def guide(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
+    require(user, "plan")
+    p = get(s, user, pid)
+    validate_scope(data, p)
+    return planner.guide(p.info, data.model_dump())
+
+
 @app.post("/api/projects/{pid}/plan")
 def calculate(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
     require(user, "plan")
@@ -372,6 +381,7 @@ def calculate(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
             data.area,
             [t.model_dump() for t in data.traces],
             tighten,
+            data.widths,
         )
         return dict(points=checked([Site(**v) for v in pts], p.info), notes=notes)
     except ValueError as e:
@@ -379,6 +389,13 @@ def calculate(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
 
 
 def validate_scope(data, p):
+    known = {r["编号"] for r in p.info["scene"]["道路"]}
+    if len(set(data.roads)) != len(data.roads) or set(data.roads) - known:
+        raise HTTPException(422, "请核对道路编号")
+    if set(data.widths) - set(data.roads) or any(
+        not 2.4 <= w <= 35 for w in data.widths.values()
+    ):
+        raise HTTPException(422, "仅可为选中道路填写 2.4 至 35 米的实测净宽")
     for xy in data.sites + data.area + [xy for t in data.traces for xy in t.ends]:
         if any(not 0 <= n < m for n, m in zip(xy, p.info["size"])):
             raise HTTPException(422, "范围超出图纸")

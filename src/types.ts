@@ -23,6 +23,7 @@ export type Intent = {
   preference: string;
   method: string;
   roads: string[];
+  widths?: Record<string, number>;
   area: XY[];
   sites: XY[];
   height: number;

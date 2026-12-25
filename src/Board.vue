@@ -5,6 +5,7 @@ import type { Change, Project, XY } from "./types";
 import { Plus, Minus, Maximize, Layers3 } from "lucide-vue-next";
 const props = defineProps<{
   changes: Change[];
+  focused: string;
   p: Project;
   mode: string;
   selected: string;
@@ -50,6 +51,25 @@ function magnify(factor: number, point?: { x: number; y: number }) {
   zoom.value = Math.round((k / fit) * 100);
   paint();
 }
+function locate(id: string) {
+  const r = props.p.info.scene.道路.find((q) => q.编号 === id);
+  if (!r || !stage) return;
+  const [x0, y0, k] = props.p.info.frame,
+    [[a, b], [c, d]] = r.坐标;
+  const scale = Math.min(
+    18 * fit,
+    (0.79 * stage.width()) / ((Math.abs(c - a) + r.净宽) * k),
+    (0.79 * stage.height()) / ((Math.abs(d - b) + r.净宽) * k),
+  );
+  stage.scale({ x: scale, y: scale });
+  stage.position({
+    x: stage.width() / 2 - (x0 + ((a + c) * k) / 2) * scale,
+    y: stage.height() / 2 - (y0 - ((b + d) * k) / 2) * scale,
+  });
+  zoom.value = Math.round((scale / fit) * 100);
+  paint();
+}
+defineExpose({ locate });
 function paint() {
   if (!stage || !base?.naturalWidth) return;
   const project = props.p,
@@ -106,6 +126,7 @@ function paint() {
       }),
     );
   };
+  const labels: XY[] = [];
   if (props.showScene)
     for (const [key, rows] of Object.entries(data.scene)) {
       for (const r of rows.slice(0, 250)) {
@@ -113,10 +134,46 @@ function paint() {
         const c =
           key === "道路" ? "#007b69" : key === "墙线" ? "#bb5327" : "#5665a3";
         line(pts, c, key === "建筑");
-        mark(pts[0], r.编号, c);
+        if (r.编号 === props.focused || (key === "墙线" && zoom.value < 160))
+          continue;
+        if (
+          !labels.some(
+            ([x, y]) =>
+              Math.abs(x - pts[0][0]) < 52 * u &&
+              Math.abs(y - pts[0][1]) < 19 * u,
+          )
+        ) {
+          labels.push(pts[0]);
+          mark(pts[0], r.编号, c);
+        }
       }
     }
   const intent = project.state.intent;
+  if (props.showScene && props.focused) {
+    const row = data.scene.道路.find((q) => q.编号 === props.focused);
+    if (row) {
+      const pts: XY[] = row.坐标.map(([x, y]) => [x0 + x * k, y0 - y * k]);
+      const width = intent.widths?.[row.编号] ?? row.净宽;
+      layer.add(
+        new Konva.Line({
+          points: pts.flat(),
+          stroke: "#006fcf",
+          opacity: 0.2,
+          strokeWidth: width * k,
+          listening: false,
+        }),
+      );
+      layer.add(
+        new Konva.Line({
+          points: pts.flat(),
+          stroke: "#0060b8",
+          strokeWidth: 3 * u,
+          listening: false,
+        }),
+      );
+      mark(pts[0], row.编号, "#00457a");
+    }
+  }
   for (const [i, t] of (intent.traces || []).entries()) {
     line(t.ends, "#008572");
     mark(t.ends[0], "手绘" + (i + 1) + " · " + t.width + " m", "#007565");
@@ -265,6 +322,7 @@ onMounted(() => {
 watch(() => [props.p.id, props.p.revision, props.p.base], load);
 watch(
   () => [
+    props.focused,
     props.changes,
     props.p.state,
     props.mode,

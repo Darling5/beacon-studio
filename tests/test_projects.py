@@ -215,3 +215,79 @@ def test_experience_and_trace(c):
         ).status_code
         == 422
     )
+
+
+def test_stepwise_guide(c):
+    path = "/api/projects/" + create(c)["id"]
+
+    def ask(**kw):
+        r = c.post(path + "/guide", json=kw)
+        assert r.is_success, r.text
+        return r.json()
+
+    assert ask()["action"] == "select"
+    assert ask(goal="precise")["recommended"] == "UWB"
+    assert ask(goal="precise", roads=["R001"])["recommended"] == "MIX"
+    assert ask(method="UWB")["action"] == "area"
+    v = dict(method="UWB", area=[[100, 100], [300, 100], [200, 300]])
+    assert ask(**v)["action"] == "sites"
+    assert ask(**v, sites=v["area"])["action"] == "height"
+    assert ask(**v, sites=v["area"], height=2)["ready"]
+    assert c.get(path).json()["revision"] == 1
+    assert c.post(path + "/guide", json={"roads": ["unknown"]}).status_code == 422
+    assert (
+        c.post(
+            path + "/plan", json={"roads": ["R001"], "widths": {"R002": 10}}
+        ).status_code
+        == 422
+    )
+    choice = {"roads": ["R001"], "widths": {"R001": 10}}
+    data = c.post(path + "/plan", json=choice).json()
+    assert len(data["points"]) == 30
+    assert c.get(path).json()["info"]["scene"]["道路"][0]["净宽"] == 6
+    assert c.put(
+        path,
+        json=dict(revision=1, intent=choice, points=data["points"], reason="measured"),
+    ).is_success
+    j = c.get(path).json()
+    assert planner.roads_for(j["info"], j["state"]["intent"])[0]["净宽"] == 10
+
+
+def test_cad_recovery(c):
+    import ezdxf, io, json
+
+    d = ezdxf.new(units=6)
+    d.layers.add("ROAD")
+    for y in [0, 6]:
+        d.modelspace().add_lwpolyline(
+            [(-5, y - 3, 0.2), (0, y, 0), (60, y, -0.3), (68, y - 2, 0)],
+            format="xyb",
+            dxfattribs={"layer": "ROAD"},
+        )
+    s = io.StringIO()
+    d.write(s)
+    r = c.post(
+        "/api/projects",
+        data={"name": "regression", "settings": json.dumps({"unit": 1})},
+        files={"file": ("test.dxf", s.getvalue().encode())},
+    )
+    assert r.is_success, r.text
+    j = r.json()
+    (road,) = j["info"]["scene"]["道路"]
+    assert road["等级"] == "待辨认" and road["净宽"] == 6
+    path = "/api/projects/" + j["id"]
+    assert c.post(path + "/guide", json={}).json()["pending"] == 1
+    assert c.post(path + "/plan", json={}).status_code == 422
+    assert c.post(path + "/plan", json={"roads": [road["编号"]]}).is_success
+    info = j["info"]
+    info.update(
+        estimate=True, interval=[info["frame"][2] * 0.5, info["frame"][2] * 1.1]
+    )
+    intent = studio.Intent(roads=[road["编号"]]).model_dump()
+    assert planner.guide(info, intent)["action"] == "width"
+    intent["widths"] = {road["编号"]: 6}
+    assert planner.guide(info, intent)["ready"]
+    info["scene"]["楼层"] = [{"楼层": "一层"}, {"楼层": "1F"}]
+    assert planner.guide(info, intent)["ready"]
+    info["scene"]["楼层"].append({"楼层": "2F"})
+    assert planner.guide(info, intent)["action"] == "split"

@@ -1,6 +1,6 @@
 # Beacon Studio · 定位工程工作台
 
-独立的本地 Web 应用，复用 [定位布点算法 2c59581](https://github.com/Darling5/place-location-beacons/tree/2c5958103b37a5f9f9bee4f7002dc48c7993f78a)。Vue 3、TypeScript、Konva、FastAPI 和 SQLAlchemy。只在受控设备上使用。公开仓库不存储用户图纸。
+独立的本地 Web 应用，复用 [定位布点算法 5a1c4a2](https://github.com/Darling5/place-location-beacons/tree/5a1c4a2d52ed9037dcc7170c30ffce7fe230a546)。Vue 3、TypeScript、Konva、FastAPI 和 SQLAlchemy。只在受控设备上使用。公开仓库不存储用户图纸。
 
 ## 使用发布包
 
@@ -81,3 +81,9 @@ docker compose up -d web
 ```
 
 仅转发宿主机回环端口 8765。在同机受信任的 HTTPS 代理传递正确的 Host，配置上传大小与超时，团队登录 Cookie 要求 HTTPS。此配置使用 PostgreSQL 普通表和应用层几何计算，不依赖地理坐标。容器不支持 DWG。停止可运行 docker compose down，保留数据库卷。升级前先验证数据库备份与恢复，回退使用原版本及匹配的备份。
+
+## V3.1 分步识图与复核
+
+在「确认部署方式」里查看建议及当前缺少的条件。点击道路右侧的「定位」在图上高亮对应路段。勾选后可选填实测净宽，覆盖本次规划的宽度并保留原始识别结果。10 米及以上两侧安装，低于 10 米按两侧交错检查。原中心线不会随净宽平移。历史项目保留原识图结果。如需重新识别有已存点位的图纸，请另建项目，保留旧版本对照。
+
+已标定的 CAD 图支持从含弧开放轻量折线中补找直路候选，需人工选择。详见[评测结果与助手接口](EVALUATION.md)。当前使用本地规则引导，可由其他客户端调用，未接入外部大模型。

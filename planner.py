@@ -11,6 +11,7 @@ if not engine.exists():
     engine = root.parent / "place-location-beacons"
 sys.path.insert(0, str(engine))
 from scripts.scene_plan import scene_workflow
+from scripts.scene_detect import floor_key
 from scripts.plan_uwb import plan
 from scripts.plan_bluetooth import survey
 from scripts.render_preview import font
@@ -135,7 +136,12 @@ def parse(raw, ext, settings, demo=False):
 
 def roads_for(info, intent):
     x0, y0, k = info["frame"]
-    rows = [r for r in info["scene"]["道路"] if r["编号"] in intent.get("roads", [])]
+    widths = intent.get("widths", {})
+    rows = [
+        {**r, "净宽": widths.get(r["编号"], r["净宽"])}
+        for r in info["scene"]["道路"]
+        if r["编号"] in intent.get("roads", [])
+    ]
     for i, t in enumerate(intent.get("traces", []), 1):
         rows.append(
             {
@@ -147,11 +153,13 @@ def roads_for(info, intent):
     return rows
 
 
-def generate(info, selection, method, sites, height, area, traces=None, tighten=()):
+def generate(
+    info, selection, method, sites, height, area, traces=None, tighten=(), widths=None
+):
     if not info["metric"]:
         raise ValueError("请先校准图纸比例")
     scene = info["scene"]
-    if len({v["楼层"] for v in scene["楼层"]}) > 1:
+    if len({floor_key(v["楼层"]) for v in scene["楼层"]}) > 1:
         raise ValueError("发现多个楼层，请分图处理")
     x0, y0, k = info["frame"]
 
@@ -176,16 +184,28 @@ def generate(info, selection, method, sites, height, area, traces=None, tighten=
         if not 0 < height <= 50:
             raise ValueError("请填写实测安装高度")
     if method != "UWB":
-        rows = roads_for(info, dict(roads=selection, traces=traces or []))
+        rows = roads_for(
+            info, dict(roads=selection, traces=traces or [], widths=widths or {})
+        )
         if not rows or len(rows) != len(selection) + len(traces or []):
             raise ValueError("请选择图面上的有效道路")
-        if info["floor"] and info["floor"] not in ("一层", "1", "1F", "1层"):
+        if info["floor"] and floor_key(info["floor"]) != "1":
             raise ValueError("请使用厂区全景图规划道路")
         borders = []
         for r in rows:
             w = r["净宽"]
+            if r.get("等级") == "待辨认":
+                warnings.append(
+                    f"{r['编号']} 来自待辨认边线，请确认可安装面、拐角和实际走向"
+                )
+            if r["编号"] in (widths or {}):
+                warnings.append(
+                    f"{r['编号']} 采用实测净宽 {w:g} 米，中心线位置仍需核对"
+                )
             if (
-                info["estimate"]
+                r["编号"] not in (widths or {})
+                and not r["编号"].startswith("手绘")
+                and info["estimate"]
                 and info["interval"]
                 and w * k / info["interval"][1] < 10 <= w * k / info["interval"][0]
             ):
@@ -282,3 +302,69 @@ def generate(info, selection, method, sites, height, area, traces=None, tighten=
                 dict(id=s["点号"], kind="UWB", xy=pixel(s["坐标_米"]), floor=floor)
             )
     return result, warnings + ["安装面、遮挡、楼梯与实际覆盖仍需现场核对"]
+
+
+def guide(info, intent):
+    """Advice only. Consumers cannot bypass the geometric checks in generate()."""
+    scene = info["scene"]
+    strong = sum(r["等级"] == "较强" for r in scene["道路"])
+    pending = len(scene["道路"]) - strong
+    scope = bool(intent["roads"] or intent["traces"])
+    precise = intent["goal"] == "precise" or intent["preference"] == "accuracy"
+    if precise:
+        method = "MIX" if scope else "UWB"
+        why = "精度优先，重点区域需核对可安装基站和遮挡。" + (
+            "已选道路继续用蓝牙。" if scope else ""
+        )
+    elif (
+        scope
+        and any(b["等级"] == "较强" for b in scene["建筑"])
+        and intent["goal"] == "unknown"
+        and intent["preference"] == "balanced"
+    ):
+        method = "MIX"
+        why = "已选道路且图中有明确建筑边界。若只需人员区域信息，可改选蓝牙。"
+    else:
+        method = "BL"
+        why = "可先按区域覆盖规划蓝牙。需要重点区域精细定位时，再考虑 UWB。"
+
+    def reply(action, message):
+        return dict(
+            recommended=method,
+            reason=why,
+            action=action,
+            message=message,
+            ready=action == "preview",
+            strong=strong,
+            pending=pending,
+        )
+
+    if len({floor_key(v["楼层"]) for v in scene["楼层"]}) > 1:
+        return reply("split", "图中有多个楼层，请先拆分为单层图。")
+    if not info["metric"]:
+        return reply("scale", "请先确认绘图单位或点选一段已知长度。")
+    if intent["method"] != "UWB":
+        if info["floor"] and floor_key(info["floor"]) != "1":
+            return reply("panorama", "请换用全景图规划道路。")
+        if not scope:
+            if scene["道路"]:
+                return reply("select", "请定位并勾选实际道路。待辨认边线不会自动采用。")
+            return reply("trace", "请补画直路的中心线，输入实测净宽。")
+        if info["estimate"] and info.get("interval"):
+            low, high = info["interval"]
+            for road in scene["道路"]:
+                key = road["编号"]
+                if key in intent["roads"] and key not in intent["widths"]:
+                    px = road["净宽"] * info["frame"][2]
+                    if px / high < 10 <= px / low:
+                        return reply(
+                            "width", key + " 的估算净宽跨过 10 米，请填实测净宽。"
+                        )
+    if intent["method"] != "BL":
+        if len(intent["area"]) < 3:
+            return reply("area", "请圈出重点区域，至少点选三个拐角。")
+        if len(intent["sites"]) < 3:
+            return reply("sites", "请在区域内标出至少三个可安装的候选站。")
+        if not 0 < intent["height"] <= 50:
+            return reply("height", "请填写实测安装高度，单位为米。")
+    return reply("preview", "输入已齐，可生成初排并检查几何冲突。")

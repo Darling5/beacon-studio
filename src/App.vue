@@ -281,17 +281,88 @@ const intent = computed(() => p.value!.state.intent);
 const bl = computed(
   () => p.value?.state.points.filter((t) => t.kind === "BL").length || 0,
 );
-const recommended = computed(() =>
-  intent.value.preference === "accuracy" || intent.value.goal === "precise"
-    ? intent.value.roads.length
-      ? "MIX"
-      : "UWB"
-    : intent.value.preference === "budget" || intent.value.goal === "zone"
-      ? "BL"
-      : p.value?.info.scene.建筑.length
-        ? "MIX"
-        : "BL",
+type Guide = {
+  recommended: string;
+  reason: string;
+  action: string;
+  message: string;
+  ready: boolean;
+  strong: number;
+  pending: number;
+};
+const guidance = ref<Guide>();
+const recommended = computed(() => guidance.value?.recommended);
+const focused = ref("");
+const focusedRow = computed(() =>
+  p.value?.info.scene.道路.find((r) => r.编号 === focused.value),
 );
+const board = ref<InstanceType<typeof Board>>();
+function locate(id: string) {
+  focused.value = id;
+  overlay.value = true;
+  board.value?.locate(id);
+}
+function toggleRoad(id: string) {
+  if (!intent.value.roads.includes(id) && intent.value.widths)
+    delete intent.value.widths[id];
+  dirty.value = true;
+  locate(id);
+}
+function setWidth(id: string, e: Event) {
+  const input = e.target as HTMLInputElement;
+  if (!input.checkValidity()) {
+    input.reportValidity();
+    input.value = String(intent.value.widths?.[id] ?? "");
+    return;
+  }
+  const widths = (intent.value.widths ??= {});
+  if (input.value) widths[id] = input.valueAsNumber;
+  else delete widths[id];
+  dirty.value = true;
+}
+const advising = ref(false);
+let request = 0;
+function suggest() {
+  work(async () => {
+    const v: Guide = await api(route() + "/guide", "POST", intent.value);
+    intent.value.method = v.recommended;
+    step.value = 2;
+    overlay.value = true;
+    dirty.value = true;
+  });
+}
+watch(
+  () =>
+    step.value === 2 && p.value && !localMode.value
+      ? JSON.stringify([p.value.id, p.value.revision, intent.value])
+      : "",
+  (key, old, clean) => {
+    const ticket = ++request;
+    advising.value = !!key;
+    if (!key) {
+      guidance.value = undefined;
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const v = await api(route() + "/guide", "POST", intent.value);
+        if (ticket === request) guidance.value = v;
+      } catch (e: any) {
+        if (ticket === request) {
+          guidance.value = undefined;
+          error.value = e.message;
+        }
+      } finally {
+        if (ticket === request) advising.value = false;
+      }
+    }, 120);
+    clean(() => clearTimeout(t));
+  },
+);
+watch(step, () => {
+  focused.value = "";
+  document.querySelector(".inspector")?.scrollTo(0, 0);
+});
 const goals = [
   ["unknown", "不确定，帮我推荐", "根据图纸和预算给我建议"],
   ["zone", "知道人员在哪个区域", "厂区、楼栋和区域进出"],
@@ -345,6 +416,7 @@ async function list() {
   projects.value = await api("projects");
 }
 function enter(v: Project) {
+  focused.value = "";
   comparison.value = undefined;
   changes.value = [];
   experience.value = undefined;
@@ -739,6 +811,8 @@ watch(sel, (v) => {
         <div class="workspace">
           <div class="drawing">
             <Board
+              ref="board"
+              :focused="focused"
               :changes="changes"
               :readonly="!canEdit"
               :p="p"
@@ -777,6 +851,12 @@ watch(sel, (v) => {
                     ? "第 " + p.info.page + " / " + p.info.pages + " 页。"
                     : ""
                 }}点击识别图层查看候选。
+              </p>
+              <p
+                v-if="p.info.scene.道路.some((r) => r.证据?.includes('含弧'))"
+                class="advice"
+              >
+                发现带圆弧的折线，已提取直段。请在道路范围中定位核对，转弯部分需另查。
               </p>
               <div class="stats">
                 <div v-for="k in ['道路', '建筑', '墙线', '楼梯']">
@@ -855,20 +935,25 @@ watch(sel, (v) => {
                   {{ b[1] }}
                 </button>
               </div>
-              <button
-                class="primary wide"
-                @click="
-                  intent.method = recommended;
-                  step = 2;
-                  overlay = true;
-                  dirty = true;
-                "
-              >
+              <button class="primary wide" @click="suggest">
                 查看推荐方案 <ChevronRight />
               </button>
             </section>
             <section v-if="step === 2">
               <h2>确认部署方式</h2>
+              <div class="advice" v-if="guidance" aria-live="polite">
+                <strong>{{ guidance.message }}</strong>
+                <p>{{ guidance.reason }}</p>
+                <button
+                  v-if="guidance.action === 'scale'"
+                  @click="
+                    step = 0;
+                    overlay = false;
+                  "
+                >
+                  返回图纸标定
+                </button>
+              </div>
               <button
                 v-for="g in schemes"
                 class="option"
@@ -960,19 +1045,61 @@ watch(sel, (v) => {
                     />同意对有建议的路型试算</label
                   >
                 </details>
+                <p v-if="guidance && p.info.scene.道路.length">
+                  较强 {{ guidance.strong }} 段 · 待辨认
+                  {{ guidance.pending }} 段
+                </p>
                 <div class="roads">
-                  <label v-for="r in p.info.scene.道路"
-                    ><input
-                      type="checkbox"
-                      v-model="intent.roads"
-                      :value="r.编号"
-                      @change="dirty = true"
-                    />{{ r.编号 }} · {{ r.净宽.toFixed(2) }}
-                    {{ p.info.metric ? "m" : "单位" }}
-                    <small>{{ r.等级 }}</small></label
+                  <div
+                    class="roadLine"
+                    v-for="r in p.info.scene.道路"
+                    :key="r.编号"
+                    :class="{ checking: focused === r.编号 }"
                   >
-                </div></template
-              >
+                    <label
+                      ><input
+                        type="checkbox"
+                        v-model="intent.roads"
+                        :value="r.编号"
+                        @change="toggleRoad(r.编号)"
+                      />{{ r.编号 }} ·
+                      {{ (intent.widths?.[r.编号] ?? r.净宽).toFixed(2) }}
+                      {{ p.info.metric ? "m" : "单位"
+                      }}<small>{{ r.等级 }}</small></label
+                    >
+                    <button
+                      :aria-label="'定位 ' + r.编号"
+                      @click="locate(r.编号)"
+                    >
+                      定位
+                    </button>
+                  </div>
+                </div>
+                <div class="advice" v-if="focusedRow">
+                  <strong
+                    >{{ focusedRow.编号 }} ·
+                    {{ focusedRow.证据 || "示范边线" }}</strong
+                  >
+                  <p v-if="p.info.metric">
+                    图上净宽 {{ focusedRow.净宽.toFixed(2) }} 米 ·
+                    {{
+                      (intent.widths?.[focused] ?? focusedRow.净宽) >= 10
+                        ? "两侧安装"
+                        : "两侧交错"
+                    }}
+                  </p>
+                  <label v-if="p.info.metric && intent.roads.includes(focused)"
+                    >实测净宽（米）<input
+                      type="number"
+                      min="2.4"
+                      max="35"
+                      step="any"
+                      :key="focused"
+                      placeholder="选填，保留原中心线"
+                      :value="intent.widths?.[focused]"
+                      @change="setWidth(focused, $event)"
+                  /></label></div
+              ></template>
               <template v-if="intent.method !== 'BL'"
                 ><h3>重点区域 · UWB TOF</h3>
                 <p>
@@ -1009,12 +1136,21 @@ watch(sel, (v) => {
               >
               <button
                 class="primary wide"
-                :disabled="!p.info.metric || busy"
+                :disabled="
+                  !p.info.metric || busy || advising || !guidance?.ready
+                "
                 @click="plan"
               >
                 生成初排方案
               </button>
-              <p v-if="!p.info.metric">请返回第一步补充图纸比例。</p>
+              <p v-if="guidance && !guidance.ready">{{ guidance.message }}</p>
+              <button
+                class="lineBtn"
+                v-if="!guidance && !advising"
+                @click="step = 1"
+              >
+                重新获取建议
+              </button>
             </section>
             <section v-if="step === 3">
               <div v-if="comparison && !dirty" class="compare">

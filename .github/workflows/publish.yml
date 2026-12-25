@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Darling5/place-location-beacons
-          ref: 2c5958103b37a5f9f9bee4f7002dc48c7993f78a
+          ref: 5a1c4a2d52ed9037dcc7170c30ffce7fe230a546
           path: engine
           persist-credentials: false
       - uses: actions/setup-node@v4

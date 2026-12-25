@@ -686,3 +686,37 @@ footer button {
 .apply input {
   width: auto;
 }
+
+.advice {
+  border-left: 3px solid #028370;
+  padding: 10px 12px;
+  background: #ecf7f4;
+  border-radius: 4px 9px 9px 4px;
+  margin: 10px 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.advice p {
+  margin: 5px 0;
+  color: #38565b;
+}
+.roadLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 5px;
+  border-bottom: 1px solid #edf2f5;
+}
+.roadLine label {
+  flex: 1;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+.roadLine button {
+  color: #086493;
+  padding: 8px;
+  font-size: 13px;
+}
+.roadLine.checking {
+  background: #e6f2ff;
+}
