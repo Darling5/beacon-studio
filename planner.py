@@ -1,7 +1,7 @@
 """Offline bridge to the audited placement engine. Drawings never leave this process."""
 
 from pathlib import Path
-import io, sys, math, tempfile, threading
+import io, sys, tempfile, threading
 from PIL import Image, ImageDraw, ImageFont
 from shapely import Point, Polygon, LineString
 
@@ -133,7 +133,21 @@ def parse(raw, ext, settings, demo=False):
     ), buf.getvalue()
 
 
-def generate(info, selection, method, sites, height, area):
+def roads_for(info, intent):
+    x0, y0, k = info["frame"]
+    rows = [r for r in info["scene"]["道路"] if r["编号"] in intent.get("roads", [])]
+    for i, t in enumerate(intent.get("traces", []), 1):
+        rows.append(
+            {
+                "编号": f"手绘{i}",
+                "净宽": t["width"],
+                "坐标": [[(x - x0) / k, (y0 - y) / k] for x, y in t["ends"]],
+            }
+        )
+    return rows
+
+
+def generate(info, selection, method, sites, height, area, traces=None, tighten=()):
     if not info["metric"]:
         raise ValueError("请先校准图纸比例")
     scene = info["scene"]
@@ -162,8 +176,8 @@ def generate(info, selection, method, sites, height, area):
         if not 0 < height <= 50:
             raise ValueError("请填写实测安装高度")
     if method != "UWB":
-        rows = [r for r in scene["道路"] if r["编号"] in selection]
-        if not rows or len(rows) != len(selection):
+        rows = roads_for(info, dict(roads=selection, traces=traces or []))
+        if not rows or len(rows) != len(selection) + len(traces or []):
             raise ValueError("请选择图面上的有效道路")
         if info["floor"] and info["floor"] not in ("一层", "1", "1F", "1层"):
             raise ValueError("请使用厂区全景图规划道路")
@@ -177,7 +191,7 @@ def generate(info, selection, method, sites, height, area):
             ):
                 raise ValueError("估算路宽跨过 10 米，请用已知实长重新标定")
             line = LineString(r["坐标"])
-            if not 2.4 <= w <= 35 or line.length > 10000:
+            if not 2.4 <= w <= 35 or not 0.1 <= line.length <= 10000:
                 raise ValueError("请核实比例及道路净宽")
             footprint = line.buffer(w / 2, cap_style="flat")
             if any(
@@ -196,12 +210,41 @@ def generate(info, selection, method, sites, height, area):
                     "独立起点": True,
                 }
             )
-        bl = survey({"道路": roads})
-        warnings.extend(t for t in bl["待核"] if "安装面" not in t)
-        for i, p in enumerate(bl["点位"], 1):
-            result.append(
-                dict(id=f"BL-{i:03d}", kind="BL", xy=pixel(p["坐标_米"]), floor="全景")
-            )
+        for road in roads:
+            bl = survey({"道路": [road]})
+            if not bl["点位"]:
+                raise ValueError("、".join(bl["待核"][:2]) or "请复核路段")
+            category = "wide" if road["净宽_米"] >= 10 else "narrow"
+            if category in tighten:
+                try:
+                    option = survey({"道路": [road], "最大间距_米": 9})
+                except ValueError:
+                    option = None
+                if (
+                    option
+                    and option["点位"]
+                    and not any("安装面" not in msg for msg in option["待核"])
+                ):
+                    bl = option
+                    warnings.append(
+                        road["名称"] + " 已应用经验建议，间距上限 9 米，需现场验证"
+                    )
+                else:
+                    warnings.append(
+                        road["名称"] + " 不适合 9 米上限，已恢复默认 10 米上限"
+                    )
+            warnings.extend(t for t in bl["待核"] if "安装面" not in t)
+            for p in bl["点位"]:
+                result.append(
+                    dict(
+                        id=f"BL-{len(result) + 1:03d}",
+                        kind="BL",
+                        xy=pixel(p["坐标_米"]),
+                        floor="全景",
+                    )
+                )
+            if len(result) > 3000:
+                raise ValueError("点数超过 3000，请分图处理")
         if not result:
             raise ValueError("无法按规定间距完成初排，请核对路宽和路段长度")
     if zone is not None:

@@ -59,3 +59,5 @@ def test_roles_and_restore(team):
     assert c.post(path + "/history/2/restore?revision=3").status_code == 403
     assert c.post(path + "/plan", json={}).status_code == 403
     assert c.put(path, json={**state, "revision": 3}).status_code == 200
+    assert c.post(path + "/experience?base=2&revision=4").status_code == 403
+    assert c.delete(path + "/experience").status_code == 403

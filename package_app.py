@@ -23,6 +23,8 @@ with zipfile.ZipFile(
         "experience.py",
         "compose.yaml",
         "Dockerfile",
+        ".dockerignore",
+        "db-init.sql",
     ]:
         if (root / name).is_file():
             z.write(root / name, "beacon-studio/" + name)

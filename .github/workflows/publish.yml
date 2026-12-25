@@ -28,6 +28,33 @@ jobs:
       - run: pip install -r requirements.txt -r engine/requirements.txt pytest httpx
       - run: python -m pytest tests -q
       - run: python package_app.py
+      - name: Validate packaged application with PostgreSQL
+        run: |
+          export DB_PASSWORD="$(openssl rand -hex 24)"
+          export DB_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          export STUDIO_HOST=studio.internal
+          unzip -q beacon-studio-*.zip -d "$RUNNER_TEMP/studio-verify"
+          cd "$RUNNER_TEMP/studio-verify/beacon-studio"
+          docker compose config --quiet
+          docker compose up --wait db
+          docker compose build web
+          docker compose run --rm -T -e STUDIO_HOST= web python - <<'PY'
+          from studio import app, db, Session, accounts
+          from fastapi.testclient import TestClient
+          import secrets
+          assert db.dialect.name == "postgresql"
+          c = TestClient(app,headers={"x-studio":"1"})
+          j=c.post("/api/projects",data={"name":"test","demo":"true"}).json()
+          path='/api/projects/'+j['id']
+          pts=c.post(path+'/plan',json={'roads':['R001','R002']}).json()['points']
+          assert len(pts)==49
+          assert c.put(path,json={'points':pts,'revision':1,'intent':{},'reason':'test'}).status_code==200
+          with Session(db) as s:
+              accounts.insert(s, accounts.Create(name="test",password=secrets.token_urlsafe(),role="admin"), "local")
+          PY
+          docker compose up -d web
+          curl -fsS --retry-all-errors --retry-connrefused --retry 6 --max-time 10 -H 'Host: studio.internal' http://127.0.0.1:8765/api/mode | grep '"team":true'
+          docker compose down
       - uses: actions/upload-artifact@v4
         with:
           name: tested-app

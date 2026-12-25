@@ -1,4 +1,4 @@
-import argparse, getpass
+import argparse, getpass, os
 import uvicorn
 
 
@@ -7,6 +7,7 @@ def main():
     parser.add_argument("--admin", metavar="NAME")
     args = parser.parse_args()
     if args.admin:
+        os.environ.pop("STUDIO_HOST", None)
         from studio import Session, db, accounts
 
         with Session(db) as s:
@@ -24,7 +25,13 @@ def main():
             )
             print("已启用团队登录")
     else:
-        uvicorn.run("studio:app", host="127.0.0.1", port=8765)
+        uvicorn.run(
+            "studio:app",
+            host="0.0.0.0"
+            if os.getenv("STUDIO_CONTAINER") == "team" and os.getenv("STUDIO_HOST")
+            else "127.0.0.1",
+            port=8765,
+        )
 
 
 if __name__ == "__main__":

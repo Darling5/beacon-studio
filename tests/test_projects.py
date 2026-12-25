@@ -1,5 +1,4 @@
 import os, tempfile
-from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
@@ -142,3 +141,77 @@ def test_report(c):
     x, y, k = j["info"]["frame"]
     assert circles[0].dxf.center.x == pytest.approx((pts[0]["xy"][0] - x) / k)
     assert circles[0].dxf.center.y == pytest.approx((y - pts[0]["xy"][1]) / k)
+
+
+def test_experience_and_trace(c):
+    import json, io
+
+    def drawing(shade):
+        stream = io.BytesIO()
+        planner.Image.new("RGB", (1100, 350), (shade, 255, 250)).save(stream, "PNG")
+        res = c.post(
+            "/api/projects",
+            data={
+                "name": "trace",
+                "settings": json.dumps({"mark": [10, 80, 310, 80, 30]}),
+            },
+            files={"file": ("map.png", stream.getvalue())},
+        )
+        j = res.json()
+        assert j["info"]["metric"] and not j["info"]["estimate"]
+        return "/api/projects/" + j["id"]
+
+    def review(path):
+        trace = {"traces": [{"ends": [[50, 160], [950, 160]], "width": 10}]}
+        pts = c.post(path + "/plan", json=trace).json()["points"]
+        assert len(pts) == 20
+        payload = {"intent": trace, "points": pts, "revision": 1, "reason": "design"}
+        assert c.put(path, json=payload).is_success
+        assert c.post(path + "/history/2/approve").is_success
+        for i, pt in enumerate(pts):
+            pt.update(installed=True, xy=[50 + 90 * (i % 11), 110 + 100 * (i // 11)])
+        for i in [9, 10]:
+            pts.append(
+                dict(
+                    id=f"add{i}",
+                    kind="BL",
+                    floor="全景",
+                    xy=[50 + 90 * i, 210],
+                    installed=True,
+                )
+            )
+        assert c.put(path, json={**payload, "revision": 2}).is_success
+        assert c.post(path + "/experience?base=2&revision=3").is_success
+
+    target = drawing(255)
+    opts = {
+        "traces": [{"ends": [[50, 160], [950, 160]], "width": 10}],
+        "useExperience": True,
+    }
+    paths = []
+    for shade in [251, 251, 252, 253]:
+        assert c.post(target + "/plan", json=opts).status_code == 422
+        paths.append(drawing(shade))
+        review(paths[-1])
+    stats = c.get(target + "/experience").json()
+    assert stats["samples"] == 3 and stats["stats"]["wide"] == dict(
+        n=3, median=9, recommend=True
+    )
+    assert not stats["stats"]["narrow"]["recommend"]
+    assert len(c.post(target + "/plan", json=opts).json()["points"]) == 22
+    assert c.get(paths[0] + "/experience").json()["samples"] == 2
+    opts["traces"][0]["ends"][1][0] = 1040
+    assert len(c.post(target + "/plan", json=opts).json()["points"]) == 24
+    opts["traces"][0]["ends"][1][0] = 250
+    result = c.post(target + "/plan", json=opts).json()
+    assert len(result["points"]) == 6 and any(
+        "已恢复默认" in x for x in result["notes"]
+    )
+    assert c.delete(paths[-1] + "/experience").is_success
+    assert c.post(target + "/plan", json=opts).status_code == 422
+    assert (
+        c.post(
+            "/api/projects/" + create(c)["id"] + "/experience?base=1&revision=1"
+        ).status_code
+        == 422
+    )

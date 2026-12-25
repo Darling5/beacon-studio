@@ -1,90 +1,305 @@
 <script setup lang="ts">
-import Konva from 'konva'
-import {onMounted,ref,watch,onBeforeUnmount} from 'vue'
-import type {Change,Project,XY} from './types'
-import {Plus,Minus,Maximize,Layers3} from 'lucide-vue-next'
-const props=defineProps<{changes:Change[],p:Project,mode:string,selected:string,marks:XY[],showScene:boolean,readonly:boolean}>()
-const emit=defineEmits<{pick:[id:string],move:[id:string,xy:XY],place:[xy:XY],overlay:[]}>()
-const box=ref<HTMLDivElement>(),zoom=ref(100),failed=ref(false)
-let stage:Konva.Stage,layer:Konva.Layer,resize:ResizeObserver,base:HTMLImageElement,fit=1
-function reset(){
- if(!stage)return
- const [w,h]=props.p.info.size
- fit=Math.min(stage.width()/w,stage.height()/h)*.97
- stage.scale({x:fit,y:fit});stage.position({x:(stage.width()-w*fit)/2,y:(stage.height()-h*fit)/2});zoom.value=100;paint()
+import Konva from "konva";
+import { onMounted, ref, watch, onBeforeUnmount } from "vue";
+import type { Change, Project, XY } from "./types";
+import { Plus, Minus, Maximize, Layers3 } from "lucide-vue-next";
+const props = defineProps<{
+  changes: Change[];
+  p: Project;
+  mode: string;
+  selected: string;
+  marks: XY[];
+  showScene: boolean;
+  readonly: boolean;
+}>();
+const emit = defineEmits<{
+  pick: [id: string];
+  move: [id: string, xy: XY];
+  place: [xy: XY];
+  overlay: [];
+}>();
+const box = ref<HTMLDivElement>(),
+  zoom = ref(100),
+  failed = ref(false);
+let stage: Konva.Stage,
+  layer: Konva.Layer,
+  resize: ResizeObserver,
+  base: HTMLImageElement,
+  fit = 1;
+function reset() {
+  if (!stage) return;
+  const [w, h] = props.p.info.size;
+  fit = Math.min(stage.width() / w, stage.height() / h) * 0.97;
+  stage.scale({ x: fit, y: fit });
+  stage.position({
+    x: (stage.width() - w * fit) / 2,
+    y: (stage.height() - h * fit) / 2,
+  });
+  zoom.value = 100;
+  paint();
 }
-function magnify(factor:number,point?:{x:number,y:number}){
- const center=point||{x:stage.width()/2,y:stage.height()/2}
- const s=stage.scaleX(),k=Math.max(fit*.45,Math.min(fit*18,s*factor))
- stage.position({x:center.x-(center.x-stage.x())*k/s,y:center.y-(center.y-stage.y())*k/s})
- stage.scale({x:k,y:k});zoom.value=Math.round(k/fit*100);paint()
+function magnify(factor: number, point?: { x: number; y: number }) {
+  const center = point || { x: stage.width() / 2, y: stage.height() / 2 };
+  const s = stage.scaleX(),
+    k = Math.max(fit * 0.45, Math.min(fit * 18, s * factor));
+  stage.position({
+    x: center.x - ((center.x - stage.x()) * k) / s,
+    y: center.y - ((center.y - stage.y()) * k) / s,
+  });
+  stage.scale({ x: k, y: k });
+  zoom.value = Math.round((k / fit) * 100);
+  paint();
 }
-function paint(){
- if(!stage||!base?.naturalWidth)return
- const project=props.p, data=project.info, [w,h]=data.size, [x0,y0,k]=data.frame, u=1/stage.scaleX()
- layer.destroyChildren()
- layer.add(new Konva.Image({image:base,width:w,height:h,listening:false,shadowBlur:12*u,shadowColor:'#183142',shadowOpacity:.14}))
- const line=(pts:XY[],color:string,closed=false)=>layer.add(new Konva.Line({points:pts.flat(),closed,stroke:color,strokeWidth:2*u,dash:[6*u,4*u],fill:closed?color+'15':undefined,listening:false}))
- const mark=(a:XY,t:string,c:string)=>{const [x,y]=a
-   layer.add(new Konva.Circle({x,y,radius:5*u,fill:c,stroke:'white',strokeWidth:1.4*u,listening:false}))
-   layer.add(new Konva.Text({x:x+7*u,y:y-17*u,text:t,fontSize:12*u,fill:c,fontStyle:'bold',listening:false}))}
- if(props.showScene)for(const [key,rows] of Object.entries(data.scene)){
-   for(const r of rows.slice(0,250)){
-     const pts:XY[]=r.坐标.map(([x,y])=>[x0+x*k,y0-y*k])
-     const c=key==='道路'?'#007b69':key==='墙线'?'#bb5327':'#5665a3'
-     line(pts,c,key==='建筑')
-     mark(pts[0],r.编号,c)
-   }
- }
- const intent=project.state.intent
- line(intent.area,'#cc7224',true)
- intent.area.forEach((p,i)=>mark(p,String(i+1),'#b86925'))
- intent.sites.forEach((p,i)=>mark(p,'T'+(i+1),'#8e509f'))
- line(props.marks,'#b03441');props.marks.forEach((p,i)=>mark(p,i?'B':'A','#b03441'))
- for(const change of props.changes){
-  const a=change.before,b=change.after
-  const color=!b?'#cc3040':a?'#bc6800':'#03a077'
-  const [x,y]=(b||a)!
-  if(a&&b&&change.flags.includes('移位'))layer.add(new Konva.Arrow({points:[...a,...b],stroke:color,fill:color,strokeWidth:2*u,pointerLength:8*u,pointerWidth:7*u,listening:false}))
-  layer.add(new Konva.Circle({x,y,radius:12*u,stroke:color,strokeWidth:3*u,listening:false}))
-  if(!b)mark([x,y],change.id,color)
- }
- for(const pt of project.state.points){
-    const active=pt.id===props.selected,color=pt.installed?"#008466":pt.kind==='BL'?'#1665d8':'#dc7921'
-    const g=new Konva.Group({x:pt.xy[0],y:pt.xy[1],draggable:!props.readonly&&props.mode==='select',scaleX:u,scaleY:u})
-    if(active)g.add(new Konva.Circle({radius:16,stroke:color,fill:color+'25',strokeWidth:1.5}))
-    g.add(new Konva.RegularPolygon({sides:pt.kind==='BL'?30:4,radius:pt.kind==='BL'?7:10,stroke:'white',strokeWidth:2,fill:color,hitStrokeWidth:14,shadowColor:'#1a3855',shadowBlur:4,shadowOpacity:.32}))
-    g.add(new Konva.Circle({radius:2,fill:'white',listening:false}))
-    if(active||zoom.value>170)g.add(new Konva.Text({x:-28,y:-27,width:56,text:pt.id,align:'center',fontSize:11,fill:'#143353',stroke:'white',strokeWidth:3,fillAfterStrokeEnabled:true,listening:false}))
-    g.on('click tap',(e)=>{e.cancelBubble=true;emit('pick',pt.id)})
-    g.on('dragend',()=>emit('move',pt.id,[Math.max(0,Math.min(w-1,g.x())),Math.max(0,Math.min(h-1,g.y()))]))
-    layer.add(g)
- }
- layer.batchDraw()
+function paint() {
+  if (!stage || !base?.naturalWidth) return;
+  const project = props.p,
+    data = project.info,
+    [w, h] = data.size,
+    [x0, y0, k] = data.frame,
+    u = 1 / stage.scaleX();
+  layer.destroyChildren();
+  layer.add(
+    new Konva.Image({
+      image: base,
+      width: w,
+      height: h,
+      listening: false,
+      shadowBlur: 12 * u,
+      shadowColor: "#183142",
+      shadowOpacity: 0.14,
+    }),
+  );
+  const line = (pts: XY[], color: string, closed = false) =>
+    layer.add(
+      new Konva.Line({
+        points: pts.flat(),
+        closed,
+        stroke: color,
+        strokeWidth: 2 * u,
+        dash: [6 * u, 4 * u],
+        fill: closed ? color + "15" : undefined,
+        listening: false,
+      }),
+    );
+  const mark = (a: XY, t: string, c: string) => {
+    const [x, y] = a;
+    layer.add(
+      new Konva.Circle({
+        x,
+        y,
+        radius: 5 * u,
+        fill: c,
+        stroke: "white",
+        strokeWidth: 1.4 * u,
+        listening: false,
+      }),
+    );
+    layer.add(
+      new Konva.Text({
+        x: x + 7 * u,
+        y: y - 17 * u,
+        text: t,
+        fontSize: 12 * u,
+        fill: c,
+        fontStyle: "bold",
+        listening: false,
+      }),
+    );
+  };
+  if (props.showScene)
+    for (const [key, rows] of Object.entries(data.scene)) {
+      for (const r of rows.slice(0, 250)) {
+        const pts: XY[] = r.坐标.map(([x, y]) => [x0 + x * k, y0 - y * k]);
+        const c =
+          key === "道路" ? "#007b69" : key === "墙线" ? "#bb5327" : "#5665a3";
+        line(pts, c, key === "建筑");
+        mark(pts[0], r.编号, c);
+      }
+    }
+  const intent = project.state.intent;
+  for (const [i, t] of (intent.traces || []).entries()) {
+    line(t.ends, "#008572");
+    mark(t.ends[0], "手绘" + (i + 1) + " · " + t.width + " m", "#007565");
+  }
+  line(intent.area, "#cc7224", true);
+  intent.area.forEach((p, i) => mark(p, String(i + 1), "#b86925"));
+  intent.sites.forEach((p, i) => mark(p, "T" + (i + 1), "#8e509f"));
+  line(props.marks, "#b03441");
+  props.marks.forEach((p, i) => mark(p, i ? "B" : "A", "#b03441"));
+  for (const change of props.changes) {
+    const a = change.before,
+      b = change.after;
+    const color = !b ? "#cc3040" : a ? "#bc6800" : "#03a077";
+    const [x, y] = (b || a)!;
+    if (a && b && change.flags.includes("移位"))
+      layer.add(
+        new Konva.Arrow({
+          points: [...a, ...b],
+          stroke: color,
+          fill: color,
+          strokeWidth: 2 * u,
+          pointerLength: 8 * u,
+          pointerWidth: 7 * u,
+          listening: false,
+        }),
+      );
+    layer.add(
+      new Konva.Circle({
+        x,
+        y,
+        radius: 12 * u,
+        stroke: color,
+        strokeWidth: 3 * u,
+        listening: false,
+      }),
+    );
+    if (!b) mark([x, y], change.id, color);
+  }
+  for (const pt of project.state.points) {
+    const active = pt.id === props.selected,
+      color = pt.installed
+        ? "#008466"
+        : pt.kind === "BL"
+          ? "#1665d8"
+          : "#dc7921";
+    const g = new Konva.Group({
+      x: pt.xy[0],
+      y: pt.xy[1],
+      draggable: !props.readonly && props.mode === "select",
+      scaleX: u,
+      scaleY: u,
+    });
+    if (active)
+      g.add(
+        new Konva.Circle({
+          radius: 16,
+          stroke: color,
+          fill: color + "25",
+          strokeWidth: 1.5,
+        }),
+      );
+    g.add(
+      new Konva.RegularPolygon({
+        sides: pt.kind === "BL" ? 30 : 4,
+        radius: pt.kind === "BL" ? 7 : 10,
+        stroke: "white",
+        strokeWidth: 2,
+        fill: color,
+        hitStrokeWidth: 14,
+        shadowColor: "#1a3855",
+        shadowBlur: 4,
+        shadowOpacity: 0.32,
+      }),
+    );
+    g.add(new Konva.Circle({ radius: 2, fill: "white", listening: false }));
+    if (active || zoom.value > 170)
+      g.add(
+        new Konva.Text({
+          x: -28,
+          y: -27,
+          width: 56,
+          text: pt.id,
+          align: "center",
+          fontSize: 11,
+          fill: "#143353",
+          stroke: "white",
+          strokeWidth: 3,
+          fillAfterStrokeEnabled: true,
+          listening: false,
+        }),
+      );
+    g.on("click tap", (e) => {
+      e.cancelBubble = true;
+      emit("pick", pt.id);
+    });
+    g.on("dragend", () =>
+      emit("move", pt.id, [
+        Math.max(0, Math.min(w - 1, g.x())),
+        Math.max(0, Math.min(h - 1, g.y())),
+      ]),
+    );
+    layer.add(g);
+  }
+  layer.batchDraw();
 }
-function load(){
- if(!stage)return
- layer.destroyChildren();layer.draw();failed.value=false
- const img=base=new Image()
- img.onload=()=>{if(img===base)reset()}
- img.onerror=()=>{if(img===base)failed.value=true}
- img.src=props.p.base||'/api/projects/'+props.p.id+'/map?r='+props.p.revision
+function load() {
+  if (!stage) return;
+  layer.destroyChildren();
+  layer.draw();
+  failed.value = false;
+  const img = (base = new Image());
+  img.onload = () => {
+    if (img === base) reset();
+  };
+  img.onerror = () => {
+    if (img === base) failed.value = true;
+  };
+  img.src =
+    props.p.base ||
+    "/api/projects/" + props.p.id + "/map?r=" + props.p.revision;
 }
-onMounted(()=>{
- stage=new Konva.Stage({container:box.value!,draggable:true});layer=new Konva.Layer();stage.add(layer)
- stage.on('wheel',e=>{e.evt.preventDefault();magnify(e.evt.deltaY>0 ? .86:1.16,stage.getPointerPosition()!)})
- stage.on('click tap',()=>{const p=stage.getRelativePointerPosition(),[w,h]=props.p.info.size
- if(p&&p.x>=0&&p.y>=0&&p.x<w&&p.y<h)emit('place',[p.x,p.y])})
- resize=new ResizeObserver(()=>{stage.size({width:box.value!.clientWidth,height:box.value!.clientHeight});reset()})
- resize.observe(box.value!);load()
-})
-watch(()=>[props.p.id,props.p.revision,props.p.base],load)
-watch(()=>[props.changes,props.p.state,props.mode,props.selected,props.marks,props.showScene],paint,{deep:true})
-onBeforeUnmount(()=>{resize?.disconnect();stage?.destroy()})
+onMounted(() => {
+  stage = new Konva.Stage({ container: box.value!, draggable: true });
+  layer = new Konva.Layer();
+  stage.add(layer);
+  stage.on("wheel", (e) => {
+    e.evt.preventDefault();
+    magnify(e.evt.deltaY > 0 ? 0.86 : 1.16, stage.getPointerPosition()!);
+  });
+  stage.on("click tap", () => {
+    const p = stage.getRelativePointerPosition(),
+      [w, h] = props.p.info.size;
+    if (p && p.x >= 0 && p.y >= 0 && p.x < w && p.y < h)
+      emit("place", [p.x, p.y]);
+  });
+  resize = new ResizeObserver(() => {
+    stage.size({
+      width: box.value!.clientWidth,
+      height: box.value!.clientHeight,
+    });
+    reset();
+  });
+  resize.observe(box.value!);
+  load();
+});
+watch(() => [props.p.id, props.p.revision, props.p.base], load);
+watch(
+  () => [
+    props.changes,
+    props.p.state,
+    props.mode,
+    props.selected,
+    props.marks,
+    props.showScene,
+  ],
+  paint,
+  { deep: true },
+);
+onBeforeUnmount(() => {
+  resize?.disconnect();
+  stage?.destroy();
+});
 </script>
-<template><section class="board"><div ref="box" class="canvas" :style="{cursor:mode==='select'?'grab':'crosshair'}"></div>
-<div class="float top"><button @click="emit('overlay')" :class="{active:showScene}"><Layers3/>识别图层</button></div>
-<div class="float legend"><i class="dot"></i>蓝牙 <i class="dot orange"></i>UWB</div>
-<div class="float zoom"><button title="缩小" @click="magnify(.8)"><Minus/></button>{{zoom}}%<button title="放大" @click="magnify(1.25)"><Plus/></button><button title="适应窗口" @click="reset"><Maximize/></button></div>
-<b v-if="failed" class="float">底图加载失败，请刷新</b>
-</section></template>
+<template>
+  <section class="board">
+    <div
+      ref="box"
+      class="canvas"
+      :style="{ cursor: mode === 'select' ? 'grab' : 'crosshair' }"
+    ></div>
+    <div class="float top">
+      <button @click="emit('overlay')" :class="{ active: showScene }">
+        <Layers3 />识别图层
+      </button>
+    </div>
+    <div class="float legend">
+      <i class="dot"></i>蓝牙 <i class="dot orange"></i>UWB
+    </div>
+    <div class="float zoom">
+      <button title="缩小" @click="magnify(0.8)"><Minus /></button
+      >{{ zoom }}%<button title="放大" @click="magnify(1.25)"><Plus /></button
+      ><button title="适应窗口" @click="reset"><Maximize /></button>
+    </div>
+    <b v-if="failed" class="float">底图加载失败，请刷新</b>
+  </section>
+</template>

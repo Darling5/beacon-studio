@@ -1,0 +1,13 @@
+**
+!*.py
+!VERSION
+!requirements.txt
+!engine/
+!engine/scripts/
+!engine/scripts/*.py
+!engine/requirements.txt
+!engine/schemas/
+!engine/schemas/*.json
+!dist/
+!dist/**
+dist/*.png

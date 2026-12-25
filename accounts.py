@@ -1,6 +1,6 @@
 """Team mode is activated by the first local administrator. No public registration."""
 
-import hashlib, secrets, time
+import hashlib, secrets, time, os
 from collections import defaultdict
 from threading import Lock
 from typing import Literal
@@ -138,7 +138,8 @@ def routes(app, session, actor):
             "studio",
             key,
             httponly=True,
-            secure=req.url.scheme == "https"
+            secure=bool(os.getenv("STUDIO_HOST"))
+            or req.url.scheme == "https"
             or ip not in ("127.0.0.1", "::1", "testclient"),
             samesite="strict",
             max_age=28800,

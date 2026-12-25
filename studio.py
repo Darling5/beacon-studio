@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, declarative_base
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import base64, io
 from PIL import Image
-import planner, accounts, reports
+import planner, accounts, reports, experience
 from accounts import Revision, require
 
 ROOT = Path(__file__).resolve().parent
@@ -145,7 +145,14 @@ class Scale(Strict):
     mark: tuple[float, float, float, float, float] | None = None
 
 
+class Trace(Strict):
+    ends: tuple[tuple[float, float], tuple[float, float]]
+    width: float = Field(ge=2.4, le=35)
+
+
 class Intent(Strict):
+    traces: list[Trace] = Field(default_factory=list, max_length=50)
+    useExperience: bool = False
     goal: Literal["unknown", "zone", "track", "precise"] = "unknown"
     preference: Literal["budget", "balanced", "accuracy"] = "balanced"
     method: Literal["BL", "UWB", "MIX"] = "BL"
@@ -348,22 +355,40 @@ def calibrate(
 def calculate(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
     require(user, "plan")
     p = get(s, user, pid)
-    for xy in data.sites + data.area:
-        if any(not 0 <= n < m for n, m in zip(xy, p.info["size"])):
-            raise HTTPException(422, "范围超出图纸")
+    validate_scope(data, p)
+    tighten = []
+    if data.useExperience and data.method != "UWB":
+        stats = experience.summary(s, p, Project)["stats"]
+        tighten = [key for key in stats if stats[key]["recommend"]]
+        if not tighten or p.info["estimate"]:
+            raise HTTPException(422, "缺少有效经验或比例待核，请使用默认方案")
     try:
         pts, notes = planner.generate(
-            p.info, data.roads, data.method, data.sites, data.height, data.area
+            p.info,
+            data.roads,
+            data.method,
+            data.sites,
+            data.height,
+            data.area,
+            [t.model_dump() for t in data.traces],
+            tighten,
         )
         return dict(points=checked([Site(**v) for v in pts], p.info), notes=notes)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
 
+def validate_scope(data, p):
+    for xy in data.sites + data.area + [xy for t in data.traces for xy in t.ends]:
+        if any(not 0 <= n < m for n, m in zip(xy, p.info["size"])):
+            raise HTTPException(422, "范围超出图纸")
+
+
 @app.put("/api/projects/{pid}")
 def edit(pid: str, data: Save, s=Depends(session), user=Depends(actor)):
     require(user, "edit")
     p = get(s, user, pid)
+    validate_scope(data.intent, p)
     state = dict(
         points=checked(data.points, p.info),
         intent=data.intent.model_dump(mode="json"),
@@ -419,7 +444,7 @@ def restore(
 @app.post("/api/projects/{pid}/history/{number}/approve")
 def approve(pid: str, number: int, s=Depends(session), user=Depends(actor)):
     require(user, "approve")
-    p = get(s, user, pid)
+    get(s, user, pid)
     v = s.get(Revision, (pid, number))
     if not v or not v.state["points"] or not v.info["metric"]:
         raise HTTPException(422, "只能确认已标定且有点位的版本")
@@ -453,6 +478,30 @@ def export(pid: str, base: int, revision: int, s=Depends(session), user=Depends(
             "Content-Disposition": f'attachment; filename="{prefix}-R{base}-R{revision}.zip"'
         },
     )
+
+
+@app.get("/api/projects/{pid}/experience")
+def recommendations(pid: str, s=Depends(session), user=Depends(actor)):
+    return experience.summary(s, get(s, user, pid), Project)
+
+
+@app.post("/api/projects/{pid}/experience")
+def review(pid: str, base: int, revision: int, s=Depends(session), user=Depends(actor)):
+    require(user, "approve")
+    p, a = pair(s, user, pid, base, revision)
+    experience.record(s, p, a, user)
+    return experience.summary(s, p, Project)
+
+
+@app.delete("/api/projects/{pid}/experience")
+def withdraw(pid: str, s=Depends(session), user=Depends(actor)):
+    require(user, "approve")
+    p = get(s, user, pid)
+    v = s.get(experience.Sample, (p.org, p.id))
+    if v:
+        s.delete(v)
+        s.commit()
+    return experience.summary(s, p, Project)
 
 
 if (ROOT / "dist").is_dir():
