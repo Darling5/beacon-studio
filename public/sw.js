@@ -1,4 +1,4 @@
-const shell='beacon-ui-2.2'
+const shell='beacon-ui-2.3'
 self.addEventListener('install',e=>e.waitUntil((async()=>{
  const cache=await caches.open(shell)
  const home=await fetch('/',{cache:'reload'})

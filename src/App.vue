@@ -47,12 +47,20 @@ function backup(){
 }
 import Team from './Team.vue'
 import Board from './Board.vue'
-import {api,clone,type Project,type Site,type User,type Summary,type XY} from './types'
+import {api,clone,type Change,type Project,type Site,type User,type Summary,type XY} from './types'
 const login=ref(false),teamDialog=ref<HTMLDialogElement>(),logDialog=ref<HTMLDialogElement>()
 const revisions=ref<{number:number,reason:string,by:string,changed:number,total:number,approved:boolean}[]>([])
 const canPlan=computed(()=>!localMode.value&&['design','sales','admin'].includes(user.value?.role||''))
 const canEdit=computed(()=>user.value?.role!=='lead')
 async function logout(){if(!safe())return;await api('logout','POST');dirty.value=false;location.reload()}
+const comparison=ref<number>(),changes=ref<Change[]>([])
+function compare(n:number){
+ logDialog.value?.close()
+ work(async()=>{
+ const result=await api(route()+'/diff?base='+n+'&revision='+p.value!.revision)
+ changes.value=result;comparison.value=n;step.value=3;sel.value='';mode.value='select'
+ })
+}
 async function versions(){revisions.value=await api(route()+'/history');logDialog.value?.showModal()}
 async function revisionAction(n:number,act:string){
  if(!safe())return
@@ -80,7 +88,7 @@ async function work(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;e
 function route(){return 'projects/'+p.value!.id}
 async function list(){projects.value=await api('projects')}
 function enter(v:Project){
- p.value=v;sel.value='';mode.value='select';overlay.value=false;sidebar.value=false;step.value=v.state.points.length||!canPlan.value?3:0
+ comparison.value=undefined;changes.value=[];p.value=v;sel.value='';mode.value='select';overlay.value=false;sidebar.value=false;step.value=v.state.points.length||!canPlan.value?3:0
  if(!v.state.points.length&&!v.state.intent.roads.length)intent.value.roads=v.info.scene.道路.filter(x=>x.等级==='较强').map(r=>r.编号)
  dirty.value=false;history.value=[];future.value=[];marks.value=[];notes.value=v.state.notes||[];length.value=0;reason.value='设计调整'
 }
@@ -123,6 +131,7 @@ function save(){work(async()=>{
  const v=await api(route(),'PUT',{revision:p.value!.revision,...p.value!.state,reason:reason.value,notes:notes.value})
  enter(v);await list();notify('已保存至项目中心')
 })}
+watch(dirty,v=>{if(v){comparison.value=undefined;changes.value=[]}})
 watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 </script>
 <template>
@@ -155,7 +164,7 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 <span class="vr"></span><button title="撤销" :disabled="!history.length" @click="undo()"><Undo2/></button><button title="重做" :disabled="!future.length" @click="undo(false)"><Redo2/></button>
 <div class="fill"></div><small class="desktop">{{p.info.floor||'全景'}}　{{p.info.metric?(p.info.estimate?'估算 ':'')+p.info.frame[2].toFixed(2)+' px/m':'比例待核'}}</small></div>
 <div class="workspace">
-<div class="drawing"><Board :readonly="!canEdit" :p="p" :mode="mode" :selected="sel" :marks="marks" :show-scene="overlay" @overlay="overlay=!overlay" @pick="sel=$event" @place="place" @move="move"/>
+<div class="drawing"><Board :changes="changes" :readonly="!canEdit" :p="p" :mode="mode" :selected="sel" :marks="marks" :show-scene="overlay" @overlay="overlay=!overlay" @pick="sel=$event" @place="place" @move="move"/>
 <div class="status"><span>{{hint[mode]||'拖动点位调整位置'}}</span><b>BL {{bl}}　UWB {{p.state.points.length-bl}}</b></div></div>
 <section class="inspector">
 <div class="panelTop"><Sparkles/><b>{{localMode?'离线作业':'规划助手'}}</b><span class="fill"></span><small>{{step===3?'复核':'0'+(step+1)+' / 03'}}</small></div>
@@ -182,6 +191,12 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 <button @click="checkpoint();intent.sites=[];intent.area=[]">清除选区与候选站</button></template>
 <button class="primary wide" :disabled="!p.info.metric||busy" @click="plan">生成初排方案</button><p v-if="!p.info.metric">请返回第一步补充图纸比例。</p></section>
 <section v-if="step===3">
+<div v-if="comparison&&!dirty" class="compare">
+<div class="row"><b>R{{comparison}} → R{{p.revision}}</b><button @click="comparison=undefined;changes=[]"><X/></button></div>
+<p>共 {{changes.length}} 个点位变更 · 绿圈新增，红圈删除，橙圈调整</p>
+<details v-if="changes.length"><summary>变更明细</summary>
+<p v-for="c in changes">{{c.id}} · {{c.flags.join('、')}} {{c.meters===null?'':c.meters+' m'}}</p></details>
+<a class="lineBtn" v-if="p.info.metric&&p.state.points.length" :href="'/api/'+route()+'/export?base='+comparison+'&revision='+p.revision"><FileDown/>导出图纸和清单</a></div>
 <template v-if="item"><h2>{{item.id}}</h2><small>{{item.kind}} · {{item.floor}}</small>
 <Field :site="item" :key="item.id" :editable="canEdit" @patch="patch"/><label v-if="canEdit">备注<input v-model="item.note" @input="dirty=true" maxlength="320"></label><p>底图像素　{{item.xy.map(x=>x.toFixed(1)).join(' , ')}}</p>
 <button v-if="canEdit" class="danger" @click="remove"><Trash2/>删除点位</button></template>
@@ -199,9 +214,10 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 <button v-else class="primary wide" :disabled="!p||!canEdit||dirty||pin.length<10" @click="unlock(true)">下载已保存版本</button></dialog>
 <dialog ref="teamDialog"><button class="close" @click="teamDialog?.close()"><X/></button><Team v-if="user?.role==='admin'&&user.team" :user="user"/></dialog>
 <dialog ref="logDialog"><div class="row"><h2>版本记录</h2><button @click="logDialog?.close()"><X/></button></div>
-<p>恢复会新增一个版本，保留原记录。确认仅标记设计基准。</p>
+<p>恢复会新增一个版本，保留原记录。确认仅标记设计基准。保存后选一个版本与当前图对比并导出。</p>
 <div v-for="r in revisions" class="record"><b>R{{r.number}}　{{r.reason}}</b> <em v-if="r.approved">已确认</em>
 <div><small>{{r.by}} · {{new Date(r.changed*1000).toLocaleString()}} · {{r.total}} 点</small></div>
+<button :disabled="dirty" @click="compare(r.number)">对比与导出</button>
 <button v-if="['admin','lead','design'].includes(user?.role||'')&&r.number!==p?.revision" @click="revisionAction(r.number,'restore')">恢复此版</button>
 <button v-if="['admin','lead'].includes(user?.role||'')&&r.total&&!r.approved" @click="revisionAction(r.number,'approve')">确认设计</button></div></dialog>
 <dialog ref="upload" @close="error=''"><form @submit.prevent="create()"><div class="row"><h2>新建项目</h2><button type="button" @click="upload?.close()"><X/></button></div>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import Konva from 'konva'
 import {onMounted,ref,watch,onBeforeUnmount} from 'vue'
-import type {Project,XY} from './types'
+import type {Change,Project,XY} from './types'
 import {Plus,Minus,Maximize,Layers3} from 'lucide-vue-next'
-const props=defineProps<{p:Project,mode:string,selected:string,marks:XY[],showScene:boolean,readonly:boolean}>()
+const props=defineProps<{changes:Change[],p:Project,mode:string,selected:string,marks:XY[],showScene:boolean,readonly:boolean}>()
 const emit=defineEmits<{pick:[id:string],move:[id:string,xy:XY],place:[xy:XY],overlay:[]}>()
 const box=ref<HTMLDivElement>(),zoom=ref(100),failed=ref(false)
 let stage:Konva.Stage,layer:Konva.Layer,resize:ResizeObserver,base:HTMLImageElement,fit=1
@@ -41,6 +41,14 @@ function paint(){
  intent.area.forEach((p,i)=>mark(p,String(i+1),'#b86925'))
  intent.sites.forEach((p,i)=>mark(p,'T'+(i+1),'#8e509f'))
  line(props.marks,'#b03441');props.marks.forEach((p,i)=>mark(p,i?'B':'A','#b03441'))
+ for(const change of props.changes){
+  const a=change.before,b=change.after
+  const color=!b?'#cc3040':a?'#bc6800':'#03a077'
+  const [x,y]=(b||a)!
+  if(a&&b&&change.flags.includes('移位'))layer.add(new Konva.Arrow({points:[...a,...b],stroke:color,fill:color,strokeWidth:2*u,pointerLength:8*u,pointerWidth:7*u,listening:false}))
+  layer.add(new Konva.Circle({x,y,radius:12*u,stroke:color,strokeWidth:3*u,listening:false}))
+  if(!b)mark([x,y],change.id,color)
+ }
  for(const pt of project.state.points){
     const active=pt.id===props.selected,color=pt.installed?"#008466":pt.kind==='BL'?'#1665d8':'#dc7921'
     const g=new Konva.Group({x:pt.xy[0],y:pt.xy[1],draggable:!props.readonly&&props.mode==='select',scaleX:u,scaleY:u})
@@ -71,7 +79,7 @@ onMounted(()=>{
  resize.observe(box.value!);load()
 })
 watch(()=>[props.p.id,props.p.revision,props.p.base],load)
-watch(()=>[props.p.state,props.mode,props.selected,props.marks,props.showScene],paint,{deep:true})
+watch(()=>[props.changes,props.p.state,props.mode,props.selected,props.marks,props.showScene],paint,{deep:true})
 onBeforeUnmount(()=>{resize?.disconnect();stage?.destroy()})
 </script>
 <template><section class="board"><div ref="box" class="canvas" :style="{cursor:mode==='select'?'grab':'crosshair'}"></div>

@@ -113,3 +113,32 @@ def test_field(c):
         "data:image/jpeg;base64," + base64.b64encode(f.getvalue()).decode()
     )
     assert c.put(path, json=v).json()["state"]["points"][0] == pts[0]
+
+
+def test_report(c):
+    import io, zipfile, ezdxf
+
+    path = "/api/projects/" + create(c)["id"]
+    pts = c.post(path + "/plan", json={"roads": ["R001"]}).json()["points"]
+    data = dict(points=pts, intent={}, revision=1, reason="R2")
+    j = c.put(path, json=data).json()
+    assert c.post(path + "/history/2/approve").is_success
+    pts.pop()
+    pts[0]["xy"][0] += 10
+    pts[0].update(installed=True, note="=1+1")
+    pts[1]["id"] = "new"
+    assert c.put(path, json={**data, "revision": 2}).status_code == 200
+    q = "?base=2&revision=3"
+    changes = c.get(path + "/diff" + q).json()
+    assert len(changes) == 4 and changes[0]["meters"] == 1
+    assert c.get(path + "/export?base=2&revision=2").status_code == 409
+    export = c.get(path + "/export" + q)
+    z = zipfile.ZipFile(io.BytesIO(export.content))
+    assert z.testzip() is None and z.read("draft.pdf").startswith(b"%PDF")
+    assert "'=1+1" in z.read("points.csv").decode("utf-8-sig")
+    doc = ezdxf.read(io.StringIO(z.read("draft.dxf").decode("cp1252")))
+    circles = doc.modelspace().query("CIRCLE")
+    assert len(circles) == len(pts) and doc.units == 6
+    x, y, k = j["info"]["frame"]
+    assert circles[0].dxf.center.x == pytest.approx((pts[0]["xy"][0] - x) / k)
+    assert circles[0].dxf.center.y == pytest.approx((y - pts[0]["xy"][1]) / k)

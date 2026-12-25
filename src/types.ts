@@ -1,4 +1,5 @@
 export type XY=[number,number]
+export type Change={id:string,flags:string[],before:XY|null,after:XY|null,meters:number|null}
 export type Site={id:string,kind:'BL'|'UWB',xy:XY,floor:string,note:string,installed?:boolean,device?:string,photo?:string}
 export type Intent={goal:string,preference:string,method:string,roads:string[],area:XY[],sites:XY[],height:number}
 export type Row={编号:string,净宽:number,坐标:XY[],等级:string,证据:string}

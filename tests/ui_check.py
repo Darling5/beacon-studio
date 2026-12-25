@@ -100,6 +100,17 @@ def main():
             expect(p.get_by_text("已同步并清除本机副本")).to_be_visible()
             p.reload()
             expect(p.get_by_text("已安装 1 / 50", exact=False)).to_be_visible()
+            click("版本")
+            p.get_by_role("button", name="对比与导出").nth(1).click()
+            expect(p.get_by_text("共 1 个点位变更", exact=False)).to_be_visible()
+            with p.expect_download() as download:
+                p.get_by_text("导出图纸和清单").click()
+            import zipfile
+
+            with zipfile.ZipFile(download.value.path()) as z:
+                assert z.testzip() is None
+                if os.getenv("STUDIO_TEST_PDF"):
+                    Path(os.environ["STUDIO_TEST_PDF"]).write_bytes(z.read("draft.pdf"))
             assert not errors, errors
             b.close()
             print("UI smoke passed")

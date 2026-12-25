@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, declarative_base
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import base64, io
 from PIL import Image
-import planner, accounts
+import planner, accounts, reports
 from accounts import Revision, require
 
 ROOT = Path(__file__).resolve().parent
@@ -426,6 +426,33 @@ def approve(pid: str, number: int, s=Depends(session), user=Depends(actor)):
     v.approved = True
     s.commit()
     return {"ok": True}
+
+
+def pair(s, user, pid, base, revision):
+    p = get(s, user, pid)
+    a = s.get(Revision, (p.id, base))
+    if not a or base > revision or p.revision != revision:
+        raise HTTPException(409, "请刷新并选择有效版本")
+    return p, a
+
+
+@app.get("/api/projects/{pid}/diff")
+def diff(pid: str, base: int, revision: int, s=Depends(session), user=Depends(actor)):
+    p, a = pair(s, user, pid, base, revision)
+    return reports.compare(a, p)
+
+
+@app.get("/api/projects/{pid}/export")
+def export(pid: str, base: int, revision: int, s=Depends(session), user=Depends(actor)):
+    p, a = pair(s, user, pid, base, revision)
+    prefix, data = reports.bundle(p, a)
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{prefix}-R{base}-R{revision}.zip"'
+        },
+    )
 
 
 if (ROOT / "dist").is_dir():
