@@ -142,6 +142,7 @@ def bundle(p, base):
     points = p.state["points"]
     ready = bool(
         base.approved
+        and not any(n.startswith("待补 · ") for n in p.state.get("notes", []))
         and not p.info["estimate"]
         and not p.info["demo"]
         and all(v.get("installed") for v in points)

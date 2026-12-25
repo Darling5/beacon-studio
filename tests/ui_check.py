@@ -125,6 +125,49 @@ def main():
 
             p.goto(url)
             click("用示范园区")
+            import io
+            from PIL import Image
+
+            photo = io.BytesIO()
+            Image.new("RGB", (128, 96), "purple").save(photo, format="PNG")
+            click("现场照片")
+            canvas = p.locator("canvas")
+            with p.expect_file_chooser() as chooser:
+                canvas.click(position={"x": 240, "y": 230})
+            chooser.value.set_files(
+                {
+                    "name": "field.png",
+                    "mimeType": "image/png",
+                    "buffer": photo.getvalue(),
+                }
+            )
+            click("标方向")
+            canvas.click(position={"x": 355, "y": 240})
+            click("遮挡")
+            p.get_by_placeholder("现场说明（选填）").fill("路口")
+            p.get_by_placeholder("现场说明（选填）").press("Tab")
+            expect(p.get_by_text("图上方为 0°", exact=False)).to_be_visible()
+            click("关闭现场照片")
+            click("一键初排")
+            expect(p.get_by_text("已安装 0 / 49", exact=False)).to_be_visible()
+            click("保存")
+            expect(p.get_by_text("已保存至项目中心")).to_be_visible()
+            p.reload()
+            click("现场照片")
+            click("1 · 遮挡")
+            expect(p.get_by_placeholder("现场说明（选填）")).to_have_value("路口")
+            expect(p.get_by_alt_text("现场照片预览")).to_be_visible()
+            click("关闭现场照片")
+            p.get_by_role("button", name="新建项目").click()
+            p.keyboard.press("Escape")
+            q = p.request.post(
+                url + "/api/projects",
+                headers={"x-studio": "1"},
+                form={"name": "原流程", "demo": "true"},
+            )
+            assert q.ok
+            p.reload()
+            p.get_by_role("button", name="原流程").click()
             click("选择定位目标")
             click("知道人员")
             click("查看推荐方案")

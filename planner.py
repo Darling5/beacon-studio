@@ -373,3 +373,171 @@ def guide(info, intent):
         if not 0 < intent["height"] <= 50:
             return reply("height", "请填写实测安装高度，单位为米。")
     return reply("preview", "输入已齐，可生成初排并检查几何冲突。")
+
+
+def repeated_plans(rows):
+    """Report separated CAD clusters supported by a common translation, in metres."""
+    from collections import Counter
+    from math import dist
+
+    if not 10 <= len(rows) <= 200:
+        return []
+    parts = [rows]
+    for axis in (0, 1):
+        groups = []
+        for part in parts:
+            end = None
+            for r in sorted(part, key=lambda x: min(p[axis] for p in x["坐标"])):
+                lo, hi = sorted(p[axis] for p in r["坐标"])
+                if end is None or lo > end + 120:
+                    groups.append([])
+                groups[-1].append(r)
+                end = max(end, hi) if end is not None else hi
+        parts = groups
+
+    def signature(r):
+        a, b = sorted(r["坐标"])
+        return (round(b[0] - a[0], 1), round(b[1] - a[1], 1), round(r["净宽"], 1))
+
+    def similar(a, b):
+        if min(len(a), len(b)) < 5:
+            return False
+        votes = Counter()
+        signatures = set()
+        for r in a:
+            for t in b:
+                if signature(r) != signature(t):
+                    continue
+                x, y = min(r["坐标"])
+                u, v = min(t["坐标"])
+                shift = round(u - x, 1), round(v - y, 1)
+                votes[shift] += 1
+        for (dx, dy), count in votes.most_common(4):
+            if count < 5:
+                break
+            matched = set()
+            signatures.clear()
+            for r in a:
+                x, y = min(r["坐标"])
+                for t in b:
+                    if t["编号"] in matched or signature(t) != signature(r):
+                        continue
+                    if dist((x + dx, y + dy), min(t["坐标"])) < 0.2:
+                        matched.add(t["编号"])
+                        signatures.add(signature(t))
+                        break
+            if len(signatures) >= 3 and len(matched) >= max(
+                5, 0.4 * max(len(a), len(b))
+            ):
+                return True
+        return False
+
+    if len(parts) < 2:
+        return []
+    anchor = max(parts, key=len)
+    if any(g is not anchor and not similar(anchor, g) for g in parts):
+        return []
+    return [
+        [row["编号"] for row in g]
+        for g in sorted(parts, key=lambda g: min(min(r["坐标"]) for r in g))
+    ]
+
+
+def draft(info, intent, tighten=(), auto=False):
+    """Solve independent portions. Keep unresolved roads and UWB visible for review."""
+    scene = info["scene"]
+    method = intent["method"]
+    if not info["metric"]:
+        return [], ["比例待核，可先放点、拍照，之后再补实际长度。"], []
+    if len({floor_key(v["楼层"]) for v in scene["楼层"]}) > 1:
+        return [], ["楼层待核，可先手动标记现场。"], []
+    skipped = []
+    if auto and method != "UWB" and not intent["roads"] and not intent["traces"]:
+        strong = [r["编号"] for r in scene["道路"] if r["等级"] == "较强"]
+        intent["roads"] = strong[:200]
+        if len(strong) > 200:
+            skipped.append(f"另有 {len(strong) - 200} 段超出单次范围")
+
+    def solve(ids, lines, kind):
+        return generate(
+            info,
+            ids,
+            kind,
+            intent["sites"],
+            intent["height"],
+            intent["area"],
+            lines,
+            tighten,
+            intent["widths"],
+        )
+
+    notes = []
+    used = 0
+    use_zone = method != "BL"
+    if use_zone:
+        try:
+            found, _ = solve([], [], "UWB")
+            if not found:
+                raise ValueError("未找到可用站位")
+            used = len(found)
+        except ValueError as e:
+            skipped.append("重点区 · " + str(e))
+            use_zone = False
+    chosen = []
+    traces = []
+    if method != "UWB":
+        rows = roads_for(info, intent)
+        if not rows:
+            skipped.append("道路 · 暂无可用路段，可补画中心线或手动布点")
+        # Do not resolve intersecting roads by whichever happened to come first.
+        surfaces = [
+            LineString(row["坐标"]).buffer(row["净宽"] / 2, cap_style="flat")
+            for row in rows
+        ]
+        zone = None
+        if method == "MIX" and len(intent["area"]) >= 3:
+            x, y, k = info["frame"]
+            zone = Polygon([((a - x) / k, (y - b) / k) for a, b in intent["area"]])
+            if not zone.is_valid:
+                return [], ["请修正交叉的重点区边界，或先手动放点。"], []
+        for idx, r in enumerate(rows):
+            key = r["编号"]
+            area = surfaces[idx]
+            if zone is not None and area.intersects(zone):
+                skipped.append(key + " · 与重点区重叠")
+                continue
+            if any(
+                idx != j and area.intersects(other) for j, other in enumerate(surfaces)
+            ):
+                skipped.append(key + " · 路口或路段相交")
+                continue
+            trace = idx - len(intent["roads"])
+            line = [intent["traces"][trace]] if trace >= 0 else []
+            ids = [] if line else [key]
+            try:
+                if not 0.1 <= LineString(r["坐标"]).length <= 10000:
+                    raise ValueError("复核路段长度")
+                pts, _ = solve(ids, line, "BL")
+                if any(
+                    not 0 <= n < m for pt in pts for n, m in zip(pt["xy"], info["size"])
+                ):
+                    raise ValueError("点位超出图幅")
+                if used + len(pts) > 3000:
+                    raise ValueError("超出单次点位上限")
+                used += len(pts)
+                chosen.extend(ids)
+                traces.extend(line)
+            except ValueError as e:
+                skipped.append(key + " · " + str(e).removeprefix(key + " "))
+    has_roads = bool(chosen or traces)
+    if not has_roads and not use_zone:
+        return [], skipped, []
+    kind = ("MIX" if has_roads else "UWB") if use_zone else "BL"
+    points, checks = solve(chosen, traces, kind)
+    if auto:
+        notes.append(
+            "快速初排仅试排较强候选或已选范围，请核对详图、场外道路和漏识别区域。"
+        )
+    notes.extend("待补 · " + s for s in skipped)
+    notes.extend(checks)
+    return points, notes, skipped

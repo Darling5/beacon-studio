@@ -133,7 +133,7 @@ def vectors(doc, info):
     if not rows:
         raise ValueError("无矢量图元")
     return json.dumps(
-        dict(layers=rows, skipped=skipped),
+        dict(layers=rows, skipped=skipped, unitHint=read_hint(doc, space)),
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
@@ -166,7 +166,7 @@ def unit_hint(doc, space):
     hints = {}
     factors = {"米": 1, "毫米": 0.001, "厘米": 0.01, "m": 1, "mm": 0.001, "cm": 0.01}
     pattern = re.compile(
-        r"(?:本图|图中|本工程)(?:所有|全部)?尺寸(?:均)?(?:以|单位为|单位[:：])(?:为)?(毫米|厘米|米|mm|cm|m)(?:为单位|计|为计量单位)?(?=$|[。；，,;.!！])",
+        r"(?:本图|图中|本工程)(?:标注的|所有|全部)?尺寸(?:、(?:坐标|标高|高程))*(?:均)?(?:单位均以|单位以|以|单位为|单位[:：])(?:为)?(毫米|厘米|米|mm|cm|m)(?:为单位|计|为计量单位)?(?=$|[。；，,;.!！])",
         re.I,
     )
     for layout in doc.layouts:
@@ -183,13 +183,17 @@ def unit_hint(doc, space):
     return None, "图头未提供可用比例，请填单位或量取已知长度。"
 
 
+def read_hint(doc, space):
+    try:
+        return unit_hint(doc, space)
+    except Exception:
+        return None, "单位信息不可用，请核实比例。"
+
+
 def metadata(raw, ext, info, doc, settings):
     unit = settings.get("unit")
     space = settings.get("space", "Model")
-    try:
-        suggested, evidence = unit_hint(doc, space)
-    except Exception:
-        suggested, evidence = None, "单位信息不可用，请核实比例。"
+    suggested, evidence = read_hint(doc, space)
     info["cad"] = dict(
         space=space,
         unit=unit,

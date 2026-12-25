@@ -1,4 +1,4 @@
-const shell = "beacon-ui-3.3";
+const shell = "beacon-ui-3.4";
 self.addEventListener("install", (e) =>
   e.waitUntil(
     (async () => {

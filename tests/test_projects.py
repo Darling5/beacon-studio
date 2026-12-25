@@ -379,7 +379,7 @@ def test_cad_unit_hint_keeps_conflicts_manual():
     import cad, ezdxf
 
     doc = ezdxf.new(units=0)
-    doc.layout().add_mtext("本图尺寸以米计。")
+    doc.layout().add_mtext("本图标注的尺寸、坐标、标高单位均以米计。")
     assert cad.unit_hint(doc, "Model")[0] == 1
     assert cad.unit_hint(doc, "Layout1")[0] is None
     doc.units = 4
@@ -387,3 +387,120 @@ def test_cad_unit_hint_keeps_conflicts_manual():
     doc.units = 0
     doc.modelspace().add_text("图中尺寸单位为毫米。")
     assert cad.unit_hint(doc, "Model")[0] is None
+
+
+def test_partial_draft(c):
+    p = create(c)
+    path = "/api/projects/" + p["id"]
+    intent = {
+        "roads": ["R001", "R002"],
+        "method": "MIX",
+        "traces": [{"ends": [[50, 1000], [58, 1000]], "width": 5}],
+    }
+    assert c.post(path + "/plan", json=intent).status_code == 422
+    r = c.post(path + "/draft?revision=1", json=intent).json()
+    assert len(r["points"]) == 49
+    assert len(r["skipped"]) == 2
+    assert any("重点区" in t for t in r["skipped"])
+    assert any("手绘1" in t for t in r["skipped"])
+    r = c.post(path + "/draft?revision=1&auto=true", json={}).json()
+    assert len(r["points"]) == 49 and r["intent"]["roads"] == ["R001", "R002"]
+    assert (
+        c.post(path + "/draft?revision=1", json={"method": "UWB"}).json()["points"]
+        == []
+    )
+    assert c.post(path + "/draft?revision=2", json={}).status_code == 409
+    assert c.get(path).json()["state"]["points"] == []
+
+
+def test_view_assets(c):
+    import base64, io, zipfile
+
+    p = create(c)
+    path = "/api/projects/" + p["id"]
+    other = "/api/projects/" + create(c)["id"]
+    buf = io.BytesIO()
+    planner.Image.new("RGB", (200, 120), "blue").save(
+        buf, "JPEG", exif=b"Exif\\x00\\x00private-camera"
+    )
+    photo = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    view = dict(
+        id="a" * 32,
+        xy=[40, 40],
+        target=[40, 70],
+        floor="全景",
+        image=photo,
+        label="遮挡",
+        note="private-note",
+    )
+    body = dict(revision=1, points=[], intent={}, reason="photo")
+    for bad in [{"xy": [-1, 20]}, {"target": [40, 40]}, {"image": "bad"}]:
+        assert (
+            c.put(path, json=dict(**body, views=[{**view, **bad}])).status_code == 422
+        )
+    saved = c.put(path, json=dict(**body, views=[view])).json()
+    row = saved["state"]["views"][0]
+    assert "image" not in row and row["target"] == [40, 70]
+    asset = "/views/" + row["asset"]
+    assert c.get(path + asset).content.startswith(b"\xff\xd8")
+    assert b"private-camera" not in c.get(path + asset).content
+    assert c.get(other + asset).status_code == 404
+    assert c.put(other, json=dict(**body, views=[row])).status_code == 422
+    r = c.post(path + "/draft?revision=2&auto=true", json={}).json()
+    saved = c.put(
+        path,
+        json={
+            **body,
+            "revision": 2,
+            "run": r["run"],
+            "intent": r["intent"],
+            "points": r["points"],
+        },
+    ).json()
+    assert saved["state"]["views"] == [row]
+    pack = c.get(path + "/export?base=2&revision=3")
+    with zipfile.ZipFile(io.BytesIO(pack.content)) as z:
+        assert all(b"private-note" not in z.read(n) for n in z.namelist())
+        assert not any(n.lower().endswith(".jpg") for n in z.namelist())
+    assert (
+        c.put(path, json={**body, "revision": 3, "views": []}).json()["state"]["views"]
+        == []
+    )
+    assert c.post(path + "/history/2/restore?revision=4").json()["state"]["views"] == [
+        row
+    ]
+
+
+def test_view_reproject():
+    from views import reproject
+
+    a = dict(
+        cad=dict(space="Model", unit=None), frame=[10, 500, 2], page=1, size=[900, 900]
+    )
+    b = dict(
+        cad=dict(space="Model", unit=0.001),
+        frame=[30, 300, 1000],
+        page=1,
+        size=[900, 900],
+    )
+    v = dict(xy=[50, 400], target=[60, 380])
+    assert reproject(a, b, [v]) == [dict(xy=[50, 250], target=[55, 240])]
+    with pytest.raises(studio.HTTPException):
+        reproject(a, dict(b, page=2), [v])
+
+
+def test_repeated_drawing_requires_distinct_evidence():
+    def group(offset):
+        return [
+            dict(
+                编号=f"R{offset + i}", 坐标=[[offset, y], [offset + 30 + i, y]], 净宽=6
+            )
+            for i, y in enumerate(range(0, 100, 16))
+        ]
+
+    rows = group(0) + group(700) + group(1200)
+    assert list(map(len, planner.repeated_plans(rows))) == [7, 7, 7]
+    assert not planner.repeated_plans(group(0))
+    for row in rows:
+        row["坐标"][1][0] = row["坐标"][0][0] + 50
+    assert not planner.repeated_plans(rows)

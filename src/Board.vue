@@ -37,6 +37,7 @@ async function refreshDrawing() {
     const d = await readDrawing(props.p);
     if (id !== ticket) return;
     doc.value = d;
+    if (d.unitHint) emit("hint", d.unitHint);
     cadStatus.value = "";
     paint();
   } catch (e) {
@@ -70,15 +71,18 @@ const props = defineProps<{
   p: Project;
   mode: string;
   selected: string;
+  activeView?: string;
   marks: XY[];
   showScene: boolean;
   readonly: boolean;
 }>();
 const emit = defineEmits<{
   pick: [id: string];
+  photo: [id: string];
   move: [id: string, xy: XY];
   place: [xy: XY];
   overlay: [];
+  hint: [value: [number | null, string]];
 }>();
 const box = ref<HTMLDivElement>(),
   zoom = ref(100),
@@ -133,7 +137,53 @@ function locate(id: string) {
   zoom.value = Math.round((scale / fit) * 100);
   paint();
 }
-defineExpose({ locate });
+function fitPoints() {
+  const pts = props.p.state.points;
+  if (!stage || !pts.length) return;
+  const xs = pts.map((p) => p.xy[0]),
+    ys = pts.map((p) => p.xy[1]);
+  const a = Math.min(...xs),
+    b = Math.min(...ys),
+    c = Math.max(...xs),
+    d = Math.max(...ys);
+  const k = Math.max(
+    fit,
+    Math.min(
+      16 * fit,
+      (stage.width() * 0.77) / Math.max(c - a, 1),
+      (stage.height() * 0.74) / Math.max(d - b, 1),
+    ),
+  );
+  stage.scale({ x: k, y: k });
+  stage.position({
+    x: stage.width() / 2 - ((a + c) * k) / 2,
+    y: stage.height() / 2 - ((b + d) * k) / 2,
+  });
+  zoom.value = Math.round((100 * k) / fit);
+  paint();
+}
+function revealView(id: string) {
+  const view = props.p.state.views?.find((v) => v.id === id);
+  if (!view || !stage) return;
+  const [x, y] = view.xy,
+    [a, b] = view.target || view.xy;
+  const k = Math.max(
+    fit,
+    Math.min(
+      Math.max(stage.scaleX(), fit * 2),
+      (stage.width() * 0.65) / Math.max(1, Math.abs(a - x)),
+      (stage.height() * 0.6) / Math.max(1, Math.abs(b - y)),
+    ),
+  );
+  stage.scale({ x: k, y: k });
+  stage.position({
+    x: stage.width() / 2 - ((x + a) * k) / 2,
+    y: stage.height() / 2 - ((y + b) * k) / 2,
+  });
+  zoom.value = Math.round((100 * k) / fit);
+  paint();
+}
+defineExpose({ locate, fitPoints, revealView });
 function paint() {
   if (!stage || !base?.naturalWidth) return;
   const project = props.p,
@@ -279,6 +329,7 @@ function paint() {
     );
     if (!b) mark([x, y], change.id, color);
   }
+  const dense = project.state.points.length > 100 && stage.scaleX() * k < 2.5;
   for (const pt of project.state.points) {
     const active = pt.id === props.selected,
       color = pt.installed
@@ -290,8 +341,8 @@ function paint() {
       x: pt.xy[0],
       y: pt.xy[1],
       draggable: !props.readonly && props.mode === "select",
-      scaleX: u,
-      scaleY: u,
+      scaleX: dense && !active ? u * 0.48 : u,
+      scaleY: dense && !active ? u * 0.48 : u,
     });
     if (active)
       g.add(
@@ -316,7 +367,7 @@ function paint() {
       }),
     );
     g.add(new Konva.Circle({ radius: 2, fill: "white", listening: false }));
-    if (active || zoom.value > 170)
+    if (active || (zoom.value > 170 && !dense))
       g.add(
         new Konva.Text({
           x: -28,
@@ -334,7 +385,8 @@ function paint() {
       );
     g.on("click tap", (e) => {
       e.cancelBubble = true;
-      emit("pick", pt.id);
+      if (["photo", "origin", "aim"].includes(props.mode)) emit("place", pt.xy);
+      else emit("pick", pt.id);
     });
     g.on("dragmove", () => indicate([g.x(), g.y()]));
     g.on("dragend", () =>
@@ -347,6 +399,88 @@ function paint() {
         ]),
       ),
     );
+    layer.add(g);
+  }
+  const directing = ["aim", "origin", "photo"].includes(props.mode);
+  for (const [i, v] of (project.state.views || []).entries()) {
+    const active = v.id === props.activeView;
+    const [x, y] = v.xy;
+    const color = active
+      ? "#00796b"
+      : v.label === "禁装" || v.label === "遮挡"
+        ? "#b53a28"
+        : "#7345b5";
+    if (v.target) {
+      const dx = v.target[0] - x,
+        dy = v.target[1] - y;
+      const k = active
+        ? 1
+        : Math.min(1, (40 * u) / Math.max(Math.hypot(dx, dy), 1e-9));
+      layer.add(
+        new Konva.Arrow({
+          points: [x, y, x + dx * k, y + dy * k],
+          stroke: color,
+          fill: color,
+          pointerLength: 7 * u,
+          pointerWidth: 8 * u,
+          strokeWidth: 2 * u,
+          listening: false,
+        }),
+      );
+    }
+    const labelY = y < 35 * u ? 26 : -26;
+    const g = new Konva.Group({
+      x,
+      y,
+      scaleX: u,
+      scaleY: u,
+      listening: !directing,
+    });
+    g.add(
+      new Konva.Line({
+        points: [0, 0, 0, labelY],
+        stroke: color,
+        strokeWidth: 1.5,
+        listening: false,
+      }),
+    );
+    g.add(
+      new Konva.Circle({
+        radius: 3,
+        fill: color,
+        stroke: "white",
+        strokeWidth: 1,
+        listening: false,
+      }),
+    );
+    g.add(
+      new Konva.Rect({
+        x: -18,
+        y: labelY - 11,
+        width: 36,
+        height: 22,
+        cornerRadius: 7,
+        fill: color,
+        stroke: "#fff",
+        strokeWidth: active ? 2 : 1,
+      }),
+    );
+    g.add(
+      new Konva.Text({
+        x: -18,
+        y: labelY - 6,
+        width: 36,
+        text: "图" + (i + 1),
+        fontSize: 12,
+        fill: "white",
+        align: "center",
+        listening: false,
+      }),
+    );
+    g.on("click tap", (e) => {
+      e.cancelBubble = true;
+      emit("photo", v.id);
+    });
     layer.add(g);
   }
   marker = undefined;
@@ -373,7 +507,10 @@ function load() {
   failed.value = false;
   const img = (base = new Image());
   img.onload = () => {
-    if (img === base) reset();
+    if (img === base) {
+      reset();
+      if (props.p.info.cad && props.p.state.points.length) fitPoints();
+    }
   };
   img.onerror = () => {
     if (img === base) failed.value = true;
@@ -417,7 +554,8 @@ watch(
   () =>
     JSON.stringify([
       props.p.id,
-      props.p.info.cad,
+      props.p.info.cad?.space,
+      props.p.info.cad?.unit,
       props.p.info.frame,
       props.p.info.cad ? !!props.p.base : props.p.revision,
     ]),
@@ -434,6 +572,7 @@ watch(
     props.p.state,
     props.mode,
     props.selected,
+    props.activeView,
     props.marks,
     props.showScene,
   ],

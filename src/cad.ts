@@ -3,9 +3,11 @@ import { api, type Project, type XY } from "./types";
 type Label = [number, number, number, number, number, string];
 type Layer = { name: string; paths: number[][]; texts: Label[]; snaps: XY[] };
 export async function readDrawing(p: Project) {
-  const result: { layers: Layer[]; skipped: number } = await api(
-    "projects/" + p.id + "/vectors?revision=" + p.revision,
-  );
+  const result: {
+    layers: Layer[];
+    skipped: number;
+    unitHint?: [number | null, string];
+  } = await api("projects/" + p.id + "/vectors?revision=" + p.revision);
   const layers = result.layers.map(({ name, paths, texts, snaps }) => {
     const path = new Path2D();
     for (const pts of paths) {
@@ -14,7 +16,7 @@ export async function readDrawing(p: Project) {
     }
     return { name, path, texts, snaps };
   });
-  return { skipped: result.skipped, layers };
+  return { skipped: result.skipped, layers, unitHint: result.unitHint };
 }
 export type Drawing = Awaited<ReturnType<typeof readDrawing>>;
 export function vectors(

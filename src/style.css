@@ -778,3 +778,23 @@ footer button {
     display: none;
   }
 }
+
+.tools input[hidden] {
+  display: none;
+}
+@media (max-width: 740px) {
+  .tools {
+    flex-wrap: wrap;
+    gap: 1px;
+  }
+  .tools button {
+    font-size: 12px;
+    padding: 8px 5px;
+  }
+  .tools .vr {
+    display: none;
+  }
+  .tools button svg {
+    width: 15px;
+  }
+}

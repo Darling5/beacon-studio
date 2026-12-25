@@ -19,6 +19,7 @@ with zipfile.ZipFile(
         "studio.py",
         "planner.py",
         "cad.py",
+        "views.py",
         "evaluate.py",
         "run.py",
         "accounts.py",

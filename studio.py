@@ -22,7 +22,8 @@ import base64, io
 from PIL import Image
 import planner, accounts, reports, experience, capture
 from accounts import Revision, require
-import cad, subprocess
+from views import View
+import cad, subprocess, views
 
 ROOT = Path(__file__).resolve().parent
 VERSION = (ROOT / "VERSION").read_text().strip()
@@ -165,6 +166,7 @@ class Intent(Strict):
 
 
 class Save(Strict):
+    views: list[View] | None = Field(default=None, max_length=500)
     run: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     cause: capture.Cause = "未分类"
     notes: list[str] = Field(default_factory=list, max_length=3000)
@@ -327,6 +329,15 @@ def read(pid: str, s=Depends(session), user=Depends(actor)):
     return {**public(p), "acceptance": last.details["result"] if last else "pending"}
 
 
+@app.get("/api/projects/{pid}/views/{key}")
+def photo(pid: str, key: str, s=Depends(session), user=Depends(actor)):
+    p = get(s, user, pid)
+    asset = s.get(views.Asset, (p.id, key))
+    if not asset:
+        raise HTTPException(404, "没有这张现场照片")
+    return Response(asset.jpeg, media_type="image/jpeg")
+
+
 @app.get("/api/projects/{pid}/map")
 def image(pid: str, s=Depends(session), user=Depends(actor)):
     return Response(get(s, user, pid).image, media_type="image/png")
@@ -418,7 +429,17 @@ def calibrate(
 ):
     require(user, "create")
     p = get(s, user, pid)
-    if p.state["points"] or p.info["demo"]:
+    if p.info["demo"] or (
+        p.state["points"]
+        and (
+            p.info["metric"]
+            or p.state.get("run")
+            or any(
+                v.get("installed") or v.get("photo") or v.get("device")
+                for v in p.state["points"]
+            )
+        )
+    ):
         raise HTTPException(409, "已有点位或示例图，请另建项目校准")
     if p.ext in (".dwg", ".dxf") and data.mark:
         import math
@@ -453,7 +474,11 @@ def calibrate(
         user,
         p,
         revision,
-        dict(points=[], intent=Intent().model_dump()),
+        dict(
+            points=views.reproject(p.info, info, p.state["points"]),
+            views=views.reproject(p.info, info, p.state.get("views", [])),
+            intent=Intent().model_dump(),
+        ),
         "重新标定",
         operation="scale",
         info=info,
@@ -467,6 +492,65 @@ def guide(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
     p = get(s, user, pid)
     validate_scope(data, p)
     return planner.guide(p.info, data.model_dump())
+
+
+@app.post("/api/projects/{pid}/draft")
+def draft(
+    pid: str,
+    data: Intent,
+    revision: int,
+    auto: bool = False,
+    region: int = 0,
+    s=Depends(session),
+    user=Depends(actor),
+):
+    require(user, "plan")
+    p = get(s, user, pid)
+    if p.revision != revision:
+        raise HTTPException(409, "版本已更新，请保留修改后重新打开")
+    validate_scope(data, p)
+    intent = data.model_dump(mode="json")
+    tighten = []
+    if data.useExperience and not p.info["estimate"]:
+        stats = experience.summary(s, p, Project)["stats"]
+        tighten = [key for key in stats if stats[key]["recommend"]]
+    regions = []
+    if (
+        auto
+        and p.info.get("cad")
+        and not intent["roads"]
+        and not intent["traces"]
+        and data.method == "BL"
+        and p.info["metric"]
+    ):
+        regions = planner.repeated_plans(
+            [r for r in p.info["scene"]["道路"] if r["等级"] == "较强"]
+        )
+    if region < 0 or region >= max(1, len(regions)):
+        raise HTTPException(422, "请重新选择图面")
+    if regions:
+        intent["roads"] = regions[region]
+    try:
+        pts, notes, skipped = planner.draft(p.info, intent, tighten, auto)
+        if regions:
+            notes.insert(
+                0,
+                f"检测到 {len(regions)} 组相似图面，本次仅试排第 {region + 1} 组。请核实范围。",
+            )
+        if not pts:
+            return dict(points=[], notes=notes, intent=intent, regions=len(regions))
+        points = checked([Site(**v) for v in pts], p.info)
+        run = capture.initial(s, p, user, VERSION, intent, points, notes, tighten)
+        return dict(
+            points=points,
+            notes=notes,
+            run=run,
+            intent=intent,
+            skipped=skipped,
+            regions=len(regions),
+        )
+    except ValueError as e:
+        return dict(points=[], notes=[str(e)], intent=intent)
 
 
 @app.post("/api/projects/{pid}/plan")
@@ -521,6 +605,7 @@ def edit(pid: str, data: Save, s=Depends(session), user=Depends(actor)):
     validate_scope(data.intent, p)
     state = dict(
         points=checked(data.points, p.info),
+        views=views.store(s, p, data.views),
         intent=data.intent.model_dump(mode="json"),
         notes=data.notes,
     )

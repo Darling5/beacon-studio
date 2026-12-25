@@ -66,6 +66,7 @@ export type Project = {
     run?: string;
     cause?: string;
     points: Site[];
+    views?: import("./views").View[];
     intent: Intent;
     notes?: string[];
   };
