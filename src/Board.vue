@@ -3,7 +3,7 @@ import Konva from 'konva'
 import {onMounted,ref,watch,onBeforeUnmount} from 'vue'
 import type {Project,XY} from './types'
 import {Plus,Minus,Maximize,Layers3} from 'lucide-vue-next'
-const props=defineProps<{p:Project,mode:string,selected:string,marks:XY[],showScene:boolean}>()
+const props=defineProps<{p:Project,mode:string,selected:string,marks:XY[],showScene:boolean,readonly:boolean}>()
 const emit=defineEmits<{pick:[id:string],move:[id:string,xy:XY],place:[xy:XY],overlay:[]}>()
 const box=ref<HTMLDivElement>(),zoom=ref(100),failed=ref(false)
 let stage:Konva.Stage,layer:Konva.Layer,resize:ResizeObserver,base:HTMLImageElement,fit=1
@@ -43,7 +43,7 @@ function paint(){
  line(props.marks,'#b03441');props.marks.forEach((p,i)=>mark(p,i?'B':'A','#b03441'))
  for(const pt of project.state.points){
     const active=pt.id===props.selected,color=pt.kind==='BL'?'#1665d8':'#dc7921'
-    const g=new Konva.Group({x:pt.xy[0],y:pt.xy[1],draggable:props.mode==='select',scaleX:u,scaleY:u})
+    const g=new Konva.Group({x:pt.xy[0],y:pt.xy[1],draggable:!props.readonly&&props.mode==='select',scaleX:u,scaleY:u})
     if(active)g.add(new Konva.Circle({radius:16,stroke:color,fill:color+'25',strokeWidth:1.5}))
     g.add(new Konva.RegularPolygon({sides:pt.kind==='BL'?30:4,radius:pt.kind==='BL'?7:10,stroke:'white',strokeWidth:2,fill:color,hitStrokeWidth:14,shadowColor:'#1a3855',shadowBlur:4,shadowOpacity:.32}))
     g.add(new Konva.Circle({radius:2,fill:'white',listening:false}))

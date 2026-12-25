@@ -3,7 +3,7 @@ export type Site={id:string,kind:'BL'|'UWB',xy:XY,floor:string,note:string}
 export type Intent={goal:string,preference:string,method:string,roads:string[],area:XY[],sites:XY[],height:number}
 export type Row={编号:string,净宽:number,坐标:XY[],等级:string,证据:string}
 export type Project={id:string,name:string,revision:number,ext:string,info:{size:XY,frame:[number,number,number],scene:Record<string,Row[]>,warnings:string[],estimate:boolean,metric:boolean,floor:string,demo:boolean,page:number,pages:number},state:{points:Site[],intent:Intent,notes?:string[]}}
-export type User={name:string,role:string,version:string,org:string}
+export type User={name:string,role:string,team:boolean,version:string,org:string}
 export type Summary={name:string,id:string,revision:number,total:number}
 export const clone=<T>(x:T):T=>JSON.parse(JSON.stringify(x))
 export async function api(path:string,method='GET',data?:unknown){

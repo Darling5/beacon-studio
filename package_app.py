@@ -27,7 +27,7 @@ with zipfile.ZipFile(
         if (root / name).is_file():
             z.write(root / name, "beacon-studio/" + name)
     for path in (root / "dist").rglob("*"):
-        if path.is_file():
+        if path.is_file() and path.name not in ("phone.png", "check.png"):
             z.write(path, "beacon-studio/" + path.relative_to(root).as_posix())
     for name in [
         "requirements.txt",

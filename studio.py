@@ -3,6 +3,7 @@ import os, uuid, time
 from typing import Literal
 from fastapi import FastAPI, HTTPException, UploadFile, Form, Request, Depends, Response
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import (
@@ -17,7 +18,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, declarative_base
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-import planner
+import planner, accounts
+from accounts import Revision, require
 
 ROOT = Path(__file__).resolve().parent
 VERSION = (ROOT / "VERSION").read_text().strip()
@@ -42,16 +44,38 @@ class Project(Base):
 
 
 Base.metadata.create_all(db)
+accounts.Base.metadata.create_all(db)
+TEAM_HOST = os.getenv("STUDIO_HOST", "")
+with Session(db) as startup:
+    if TEAM_HOST and (not accounts.enabled(startup) or "*" in TEAM_HOST):
+        raise RuntimeError("先建立管理员并指定一个精确的内网域名")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
-    TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    + ([TEAM_HOST] if TEAM_HOST else []),
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(req, exc):
+    return JSONResponse(
+        {
+            "detail": "字段格式错误，请核实 "
+            + "、".join(str(e["loc"][-1]) for e in exc.errors()[:4])
+        },
+        422,
+    )
 
 
 @app.middleware("http")
 async def local(req: Request, next_call):
     if req.url.path.startswith("/api/"):
-        if req.client and req.client.host not in ("127.0.0.1", "::1", "testclient"):
+        if (
+            not TEAM_HOST
+            and req.client
+            and req.client.host not in ("127.0.0.1", "::1", "testclient")
+        ):
             return JSONResponse({"detail": "单机模式只接受本机访问"}, 403)
         if req.method != "GET" and req.headers.get("x-studio") != "1":
             return JSONResponse({"detail": "需要本地工作台请求"}, 403)
@@ -69,13 +93,11 @@ def session():
         yield s
 
 
-def actor():
-    return {"org": "local", "name": "本机", "role": "admin"}
+def actor(req: Request, s=Depends(session)):
+    return accounts.viewer(req, s)
 
 
-def require(user, action):
-    if user["role"] != "admin":
-        raise HTTPException(403, "没有操作权限")
+accounts.routes(app, session, actor)
 
 
 def get(s, user, pid):
@@ -129,7 +151,7 @@ class Intent(Strict):
 
 
 class Save(Strict):
-    notes:list[str]=Field(default_factory=list,max_length=3000)
+    notes: list[str] = Field(default_factory=list, max_length=3000)
     revision: int
     points: list[Site] = Field(max_length=3000)
     intent: Intent
@@ -147,7 +169,27 @@ def checked(points, info):
     return [p.model_dump(mode="json") for p in points]
 
 
+def snapshot(s, p, user, reason, keep_image):
+    s.add(
+        Revision(
+            project=p.id,
+            number=p.revision,
+            author=user["name"],
+            reason=reason,
+            state=p.state,
+            info=p.info,
+            image=p.image if keep_image else None,
+            changed=p.modified,
+        )
+    )
+
+
 def save(s, user, p, rev, state, reason, **changes):
+    if rev != p.revision:
+        raise HTTPException(409, "版本冲突，请先刷新")
+    if not s.get(Revision, (p.id, rev)):
+        snapshot(s, p, {"name": "旧版导入"}, "升级前版本", True)
+
     updated = s.execute(
         update(Project)
         .where(Project.id == p.id, Project.revision == rev)
@@ -155,6 +197,8 @@ def save(s, user, p, rev, state, reason, **changes):
     )
     if not updated.rowcount:
         raise HTTPException(409, "项目已有新版本，请保留当前草稿并重新载入")
+    s.refresh(p)
+    snapshot(s, p, user, reason, "image" in changes)
     s.commit()
     return public(p)
 
@@ -230,6 +274,7 @@ def create(
         modified=int(time.time()),
     )
     s.add(p)
+    snapshot(s, p, user, "新建项目", True)
     s.commit()
     return public(p)
 
@@ -296,9 +341,67 @@ def edit(pid: str, data: Save, s=Depends(session), user=Depends(actor)):
     require(user, "edit")
     p = get(s, user, pid)
     state = dict(
-        points=checked(data.points, p.info), intent=data.intent.model_dump(mode="json"),notes=data.notes
+        points=checked(data.points, p.info),
+        intent=data.intent.model_dump(mode="json"),
+        notes=data.notes,
     )
     return save(s, user, p, data.revision, state, data.reason)
+
+
+@app.get("/api/projects/{pid}/history")
+def versions(pid: str, s=Depends(session), user=Depends(actor)):
+    p = get(s, user, pid)
+    return [
+        dict(
+            number=v.number,
+            reason=v.reason,
+            by=v.author,
+            changed=v.changed,
+            approved=v.approved,
+            total=len(v.state["points"]),
+        )
+        for v in s.scalars(
+            select(Revision)
+            .where(Revision.project == p.id)
+            .order_by(Revision.number.desc())
+        )
+    ]
+
+
+@app.post("/api/projects/{pid}/history/{number}/restore")
+def restore(
+    pid: str, number: int, revision: int, s=Depends(session), user=Depends(actor)
+):
+    require(user, "restore")
+    p = get(s, user, pid)
+    v = s.get(Revision, (pid, number))
+    if not v:
+        raise HTTPException(404, "版本不存在")
+    img = s.scalar(
+        select(Revision.image)
+        .where(
+            Revision.project == pid,
+            Revision.image.is_not(None),
+            Revision.number <= number,
+        )
+        .order_by(Revision.number.desc())
+        .limit(1)
+    )
+    return save(
+        s, user, p, revision, v.state, f"恢复 R{number}", info=v.info, image=img
+    )
+
+
+@app.post("/api/projects/{pid}/history/{number}/approve")
+def approve(pid: str, number: int, s=Depends(session), user=Depends(actor)):
+    require(user, "approve")
+    p = get(s, user, pid)
+    v = s.get(Revision, (pid, number))
+    if not v or not v.state["points"] or not v.info["metric"]:
+        raise HTTPException(422, "只能确认已标定且有点位的版本")
+    v.approved = True
+    s.commit()
+    return {"ok": True}
 
 
 if (ROOT / "dist").is_dir():
