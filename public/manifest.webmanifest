@@ -1,0 +1,15 @@
+{
+  "name": "Beacon Studio 定位规划",
+  "short_name": "Beacon Studio",
+  "display": "standalone",
+  "start_url": "/",
+  "theme_color": "#142638",
+  "background_color": "#f6f9fb",
+  "icons": [
+    {
+      "src": "/mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

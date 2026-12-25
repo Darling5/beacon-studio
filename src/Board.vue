@@ -42,7 +42,7 @@ function paint(){
  intent.sites.forEach((p,i)=>mark(p,'T'+(i+1),'#8e509f'))
  line(props.marks,'#b03441');props.marks.forEach((p,i)=>mark(p,i?'B':'A','#b03441'))
  for(const pt of project.state.points){
-    const active=pt.id===props.selected,color=pt.kind==='BL'?'#1665d8':'#dc7921'
+    const active=pt.id===props.selected,color=pt.installed?"#008466":pt.kind==='BL'?'#1665d8':'#dc7921'
     const g=new Konva.Group({x:pt.xy[0],y:pt.xy[1],draggable:!props.readonly&&props.mode==='select',scaleX:u,scaleY:u})
     if(active)g.add(new Konva.Circle({radius:16,stroke:color,fill:color+'25',strokeWidth:1.5}))
     g.add(new Konva.RegularPolygon({sides:pt.kind==='BL'?30:4,radius:pt.kind==='BL'?7:10,stroke:'white',strokeWidth:2,fill:color,hitStrokeWidth:14,shadowColor:'#1a3855',shadowBlur:4,shadowOpacity:.32}))
@@ -60,7 +60,7 @@ function load(){
  const img=base=new Image()
  img.onload=()=>{if(img===base)reset()}
  img.onerror=()=>{if(img===base)failed.value=true}
- img.src='/api/projects/'+props.p.id+'/map?r='+props.p.revision
+ img.src=props.p.base||'/api/projects/'+props.p.id+'/map?r='+props.p.revision
 }
 onMounted(()=>{
  stage=new Konva.Stage({container:box.value!,draggable:true});layer=new Konva.Layer();stage.add(layer)
@@ -70,7 +70,7 @@ onMounted(()=>{
  resize=new ResizeObserver(()=>{stage.size({width:box.value!.clientWidth,height:box.value!.clientHeight});reset()})
  resize.observe(box.value!);load()
 })
-watch(()=>[props.p.id,props.p.revision],load)
+watch(()=>[props.p.id,props.p.revision,props.p.base],load)
 watch(()=>[props.p.state,props.mode,props.selected,props.marks,props.showScene],paint,{deep:true})
 onBeforeUnmount(()=>{resize?.disconnect();stage?.destroy()})
 </script>

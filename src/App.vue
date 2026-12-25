@@ -1,12 +1,56 @@
 <script setup lang="ts">
 import {ref,computed,onMounted,watch} from 'vue'
 import {Radar,Plus,UploadCloud,FolderOpen,Undo2,Redo2,MousePointer2,Trash2,Save,Sparkles,ChevronRight,ArrowLeft,Check,LocateFixed,Ruler,Menu,X,FileDown,MapPin,Radio,Info,LoaderCircle,ChevronDown} from 'lucide-vue-next'
+import Field from './Field.vue'
+import {exists,discard,readDraft,storeDraft,mapURL} from './offline'
+const localMode=ref(false),locked=ref(false),pin=ref(''),offlineDialog=ref<HTMLDialogElement>(),hasDraft=ref(false)
+async function prepare(){
+ if(dirty.value)throw Error('请先保存项目修改')
+ if(!navigator.serviceWorker?.controller||!crypto.subtle)throw Error('请在本机或 HTTPS 下联网刷新，等待离线功能就绪')
+ hasDraft.value=await exists();pin.value='';offlineDialog.value?.showModal()
+}
+function patch(id:string,values:Partial<Site>){
+ const pt=p.value?.state.points.find(x=>x.id===id)
+ if(!pt||!canEdit.value)return
+ checkpoint();Object.assign(pt,values);reason.value='现场核对'
+}
+async function localSave(){
+ const project=p.value!
+ project.state.notes=notes.value
+ await storeDraft({user:user.value!,project,reason:reason.value},pin.value)
+ dirty.value=false;notify('已加密保存到本机')
+}
+function unlock(fresh=false){work(async()=>{
+ offlineDialog.value?.close()
+ if(fresh){
+ if(await exists())throw Error('已有副本，请先核对后清除')
+ const base=await mapURL(route())
+ if((await api(route())).revision!==p.value!.revision)throw Error('请刷新后再下载')
+ await storeDraft({user:user.value!,project:{...p.value!,base},reason:'现场核对'},pin.value)
+ }
+ const d=await readDraft(pin.value)
+ user.value=d.user;localMode.value=true;locked.value=false;projects.value=[];enter(d.project);reason.value=d.reason
+ notify('离线作业 · 修改后请点保存')
+})}
+async function sync(){
+ await localSave()
+ const u=await api('me')
+ if(!user.value||u.name!==user.value.name||u.org!==user.value.org||u.role!==user.value.role)throw Error('请用下载时的账号登录')
+ const v=await api(route(),'PUT',{revision:p.value!.revision,...p.value!.state,reason:reason.value})
+ await discard();localMode.value=false;pin.value='';user.value=u;enter(v);await list();notify('已同步并清除本机副本')
+}
+async function clearDraft(){if(confirm('永久删除本机离线副本？未同步的内容将丢失。')){await discard();hasDraft.value=false}}
+function backup(){
+ const link=document.createElement('a')
+ link.href=URL.createObjectURL(new Blob([JSON.stringify({project:p.value,reason:reason.value})],{type:'application/json'}))
+ link.download='field-R'+p.value!.revision+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000)
+}
 import Team from './Team.vue'
 import Board from './Board.vue'
 import {api,clone,type Project,type Site,type User,type Summary,type XY} from './types'
 const login=ref(false),teamDialog=ref<HTMLDialogElement>(),logDialog=ref<HTMLDialogElement>()
 const revisions=ref<{number:number,reason:string,by:string,changed:number,total:number,approved:boolean}[]>([])
-const canPlan=computed(()=>['design','sales','admin'].includes(user.value?.role||''))
+const canPlan=computed(()=>!localMode.value&&['design','sales','admin'].includes(user.value?.role||''))
 const canEdit=computed(()=>user.value?.role!=='lead')
 async function logout(){if(!safe())return;await api('logout','POST');dirty.value=false;location.reload()}
 async function versions(){revisions.value=await api(route()+'/history');logDialog.value?.showModal()}
@@ -30,6 +74,7 @@ const goals=[['unknown','不确定，帮我推荐','根据图纸和预算给我�
 const budgets=[['budget','节省预算'],['balanced','综合平衡'],['accuracy','精度优先']]
 const schemes=[['BL','蓝牙覆盖','道路和常规区域，设备部署较简单'],['MIX','分区混合','蓝牙覆盖道路，重点区域使用 UWB'],['UWB','UWB 精细定位','需要实测候选站、安装高度和遮挡']]
 const hint:Record<string,string>={mark:'依次点击已知长度的两个端点',BL:'点击图纸添加蓝牙点',UWB:'点击图纸添加 UWB 点',area:'按顺序点击重点区域的各个拐角',sites:'点击真实可安装的候选站位置'}
+function locationReload(){if(safe()){dirty.value=false;location.reload()}}
 function notify(s:string){toast.value=s;setTimeout(()=>toast.value='',3200)}
 async function work(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';try{await fn()}catch(e:any){error.value=e.message}finally{busy.value=false}}
 function route(){return 'projects/'+p.value!.id}
@@ -41,7 +86,7 @@ function enter(v:Project){
 }
 function safe(){return !dirty.value||confirm('还有未保存的修改，确定离开？')}
 async function start(){try{user.value=await api('me');login.value=false}catch(e){if((await api('mode')).team){login.value=true;return}throw e}await list();if(projects.value.length)enter(await api('projects/'+projects.value[0].id))}
-onMounted(()=>work(start))
+onMounted(()=>work(async()=>{try{await start()}catch(e){if(e instanceof TypeError){locked.value=true;return}throw e}}))
 window.addEventListener('beforeunload',e=>{if(dirty.value){e.preventDefault();e.returnValue=true}})
 function open(id:string){if(safe())work(async()=>enter(await api('projects/'+id)))}
 function choose(f?:File){file.value=f;title.value=f?.name.replace(/\.[^.]+$/,'')||'';page.value=1;unit.value='';space.value='Model'}
@@ -69,11 +114,12 @@ function place(xy:XY){
 }
 function remove(){if(!item.value)return;checkpoint();p.value!.state.points=p.value!.state.points.filter(v=>v.id!==sel.value);sel.value=''}
 function calibrate(){work(async()=>{const v=await api(route()+'/scale?revision='+p.value!.revision,'POST',{page:p.value!.info.page,unit:unit.value?+unit.value:null,space:space.value,mark:marks.value.length===2?[...marks.value.flat(),length.value]:null});enter(v);await list()})}
-function plan(){if(p.value!.state.points.length&&!confirm('用新初排替换当前点列？保存前可撤销。'))return;work(async()=>{
+function plan(){if(p.value!.state.points.some(x=>x.installed||x.device||x.photo)){error.value='已有现场记录，请另建项目规划';return}if(p.value!.state.points.length&&!confirm('用新初排替换当前点列？保存前可撤销。'))return;work(async()=>{
  const data=await api(route()+'/plan','POST',intent.value)
  checkpoint();p.value!.state.points=data.points;notes.value=data.notes;step.value=3;sel.value='';mode.value='select';overlay.value=false
 })}
 function save(){work(async()=>{
+ if(localMode.value)return localSave()
  const v=await api(route(),'PUT',{revision:p.value!.revision,...p.value!.state,reason:reason.value,notes:notes.value})
  enter(v);await list();notify('已保存至项目中心')
 })}
@@ -81,6 +127,7 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 </script>
 <template>
 <div class="loginPage" v-if="login"><div><div class="eyebrow">BEACON STUDIO</div><Team @login="work(start)"/></div></div>
+<div v-else-if="locked" class="loginPage"><div><h2>离线作业</h2><p>服务未连接，请解锁本机副本或联网重试。</p><input type="password" placeholder="离线口令" v-model="pin"><button class="primary wide" :disabled="busy" @click="unlock()">解锁副本</button><p class="danger">{{error}}</p><button @click="locationReload">重新连接</button></div></div>
 <div v-else class="shell" :inert="busy" @dragover.prevent @drop.prevent="newProject($event.dataTransfer?.files[0])">
 <div v-if="sidebar" class="shade" @click="sidebar=false"></div>
 <aside :class="{show:sidebar}">
@@ -88,13 +135,15 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
  <button class="new" v-if="canPlan" @click="newProject()"><Plus/>新建项目</button>
  <h5>项目中心 <span>{{projects.length}}</span></h5>
  <nav><button v-for="j in projects" :class="{chosen:p?.id===j.id}" @click="open(j.id)"><FolderOpen/><span>{{j.name}}<small>{{j.total}} 个点位 · R{{j.revision}}</small></span></button></nav>
- <footer><template v-if="user?.team"><button v-if="user.role==='admin'" @click="teamDialog?.showModal()">成员</button><button @click="logout">退出</button></template><small>{{user?.name}} · {{user?.role==='admin'?'管理员':user?.role}}</small><small>v{{user?.version}}</small></footer>
+ <button class="new" v-if="!localMode" @click="work(prepare)">离线作业</button>
+<template v-else><button class="new" @click="locationReload">退出离线作业</button><button class="new" @click="backup">导出明文备份</button></template>
+<footer><template v-if="user?.team&&!localMode"><button v-if="user.role==='admin'" @click="teamDialog?.showModal()">成员</button><button @click="logout">退出</button></template><small>{{user?.name}} · {{user?.role==='admin'?'管理员':user?.role}}</small><small>v{{user?.version}}</small></footer>
 </aside>
 <main>
 <header><button class="mobile" @click="sidebar=true"><Menu/></button><strong>{{p?.name||'规划工作台'}}</strong><span v-if="p" class="tag">{{p.info.demo?'示范项目':'待核'}} · R{{p.revision}}</span>
 <div class="fill"></div><small v-if="p" class="desktop">{{dirty?'有未保存修改':'已保存'}}</small>
-<a v-if="p" :href="'/api/'+route()+'/source'" title="下载原图"><FileDown/></a>
-<button v-if="p" @click="work(versions)">版本</button><button v-if="p&&canEdit" class="primary" :disabled="busy||!dirty" @click="save"><Save/>保存</button></header>
+<button v-if="localMode" @click="work(sync)">联网同步</button><a v-if="p&&!localMode" :href="'/api/'+route()+'/source'" title="下载原图"><FileDown/></a>
+<button v-if="p&&!localMode" @click="work(versions)">版本</button><button v-if="p&&canEdit" class="primary" :disabled="busy||!dirty" @click="save"><Save/>{{localMode?'存本机':'保存'}}</button></header>
 <section v-if="!p" class="welcome"><div v-if="!canPlan" class="intro">从项目中心选择项目</div><div v-else class="intro">
 <div class="eyebrow"><i></i> 定位规划助手</div><h1>从一张平面图开始</h1><p>我会先识别道路与建筑，再帮你选择定位方式。</p>
 <button class="drop" @click="newProject()"><UploadCloud/><strong>拖入图纸，或点击选择文件</strong><small>DWG · DXF · PDF · JPG · PNG　最多 128 MB</small></button>
@@ -109,7 +158,7 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 <div class="drawing"><Board :readonly="!canEdit" :p="p" :mode="mode" :selected="sel" :marks="marks" :show-scene="overlay" @overlay="overlay=!overlay" @pick="sel=$event" @place="place" @move="move"/>
 <div class="status"><span>{{hint[mode]||'拖动点位调整位置'}}</span><b>BL {{bl}}　UWB {{p.state.points.length-bl}}</b></div></div>
 <section class="inspector">
-<div class="panelTop"><Sparkles/><b>规划助手</b><span class="fill"></span><small>{{step===3?'复核':'0'+(step+1)+' / 03'}}</small></div>
+<div class="panelTop"><Sparkles/><b>{{localMode?'离线作业':'规划助手'}}</b><span class="fill"></span><small>{{step===3?'复核':'0'+(step+1)+' / 03'}}</small></div>
 <div class="progress"><i :style="{width:((step+1)/3*100)+'%'}"></i></div>
 <section v-if="step===0&&canPlan"><h2>先核对图纸</h2>
 <p>{{p.info.demo?'这是一张合成示范图。':'已完成本地识图。'}}{{p.info.pages>1?'第 '+p.info.page+' / '+p.info.pages+' 页。':''}}点击识别图层查看候选。</p>
@@ -134,15 +183,20 @@ watch(sel,v=>{if(v){step.value=3;mode.value="select"}})
 <button class="primary wide" :disabled="!p.info.metric||busy" @click="plan">生成初排方案</button><p v-if="!p.info.metric">请返回第一步补充图纸比例。</p></section>
 <section v-if="step===3">
 <template v-if="item"><h2>{{item.id}}</h2><small>{{item.kind}} · {{item.floor}}</small>
-<label v-if="canEdit">备注<input v-model="item.note" @input="dirty=true" maxlength="320"></label><p>底图像素　{{item.xy.map(x=>x.toFixed(1)).join(' , ')}}</p>
+<Field :site="item" :key="item.id" :editable="canEdit" @patch="patch"/><label v-if="canEdit">备注<input v-model="item.note" @input="dirty=true" maxlength="320"></label><p>底图像素　{{item.xy.map(x=>x.toFixed(1)).join(' , ')}}</p>
 <button v-if="canEdit" class="danger" @click="remove"><Trash2/>删除点位</button></template>
 <template v-else><h2>方案复核</h2><div class="stats"><div><b>{{bl}}</b><small>蓝牙信标</small></div><div><b>{{p.state.points.length-bl}}</b><small>UWB 基站</small></div></div>
-<p>点击点位查看属性，拖动调整位置。初排和手动修改需现场复核。</p>
+<p>已安装 {{p.state.points.filter(x=>x.installed).length}} / {{p.state.points.length}} · 绿色标记</p><p>点击点位查看属性，拖动调整位置。初排和手动修改需现场复核。</p>
 <details v-if="notes.length"><summary>待核 {{notes.length}} 项</summary><p v-for="n in notes">{{n}}</p></details></template>
 <label v-if="canEdit">修改原因<input v-model="reason"></label>
 <button v-if="canPlan" class="lineBtn" @click="sel='';step=0;mode='select'">返回规划助手</button></section>
 <button v-if="step===1||step===2" @click="step--;mode='select';overlay=false"><ArrowLeft/>上一步</button>
 </section></div></template></main>
+<dialog ref="offlineDialog"><button class="close" @click="offlineDialog?.close()"><X/></button>
+<h2>离线作业</h2><p>仅保存一份加密副本。请使用独立口令，遗失后无法找回。更换设备或清理浏览器将丢失副本。</p>
+<input type="password" placeholder="离线口令，至少 10 位" autocomplete="new-password" v-model="pin">
+<template v-if="hasDraft"><button class="primary wide" @click="unlock()">解锁副本</button><button class="danger" @click="clearDraft">删除本机副本</button></template>
+<button v-else class="primary wide" :disabled="!p||!canEdit||dirty||pin.length<10" @click="unlock(true)">下载已保存版本</button></dialog>
 <dialog ref="teamDialog"><button class="close" @click="teamDialog?.close()"><X/></button><Team v-if="user?.role==='admin'&&user.team" :user="user"/></dialog>
 <dialog ref="logDialog"><div class="row"><h2>版本记录</h2><button @click="logDialog?.close()"><X/></button></div>
 <p>恢复会新增一个版本，保留原记录。确认仅标记设计基准。</p>

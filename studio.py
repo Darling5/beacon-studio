@@ -18,6 +18,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, declarative_base
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+import base64, io
+from PIL import Image
 import planner, accounts
 from accounts import Revision, require
 
@@ -130,6 +132,9 @@ class Site(Strict):
     kind: Literal["BL", "UWB"]
     xy: tuple[float, float]
     floor: str = Field(min_length=1, max_length=32)
+    installed: bool = False
+    device: str = Field(default="", max_length=80, pattern=r"^[^\x00-\x1f]*$")
+    photo: str = Field(default="", max_length=600000)
     note: str = Field(default="", max_length=320)
 
 
@@ -163,7 +168,26 @@ def checked(points, info):
         raise HTTPException(422, "点号重复")
     if len({(p.floor, p.xy) for p in points}) != len(points):
         raise HTTPException(422, "同层点位重合")
+    devices = [p.device.casefold() for p in points if p.device]
+    if len(devices) != len(set(devices)):
+        raise HTTPException(422, "同一设备不能绑定多个点")
+    if sum(len(p.photo) for p in points) > 12_000_000:
+        raise HTTPException(422, "单个项目照片总量超过限制，请减少照片")
     for p in points:
+        if p.photo:
+            try:
+                prefix, encoded = p.photo.split(",", 1)
+                if prefix != "data:image/jpeg;base64":
+                    raise ValueError()
+                with Image.open(
+                    io.BytesIO(base64.b64decode(encoded, validate=True)),
+                    formats=["JPEG"],
+                ) as img:
+                    if max(img.size) > 1000:
+                        raise ValueError()
+                    img.load()
+            except Exception:
+                raise HTTPException(422, "仅支持最长边 1000 像素的 JPEG 现场照片")
         if any(not 0 <= n < m for n, m in zip(p.xy, info["size"])):
             raise HTTPException(422, "点位超出图幅")
     return [p.model_dump(mode="json") for p in points]

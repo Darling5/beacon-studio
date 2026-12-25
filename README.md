@@ -45,3 +45,11 @@ python run.py
 每次保存生成版本。多人编辑使用版本号检查，旧草稿返回冲突，需另存并核对。V2.0 数据首次更新时补记升级前状态。恢复以新版本记录。默认单机 SQLite，团队服务器可将 DATABASE_URL 设置为受控 PostgreSQL 的 SQLAlchemy psycopg 连接地址。图面坐标仍使用本地平面坐标。
 
 需要远程浏览器时，指定精确的 STUDIO_HOST 域名、启用团队登录，在受信任的 HTTPS 反向代理后面运行，限内网访问。禁止对公网暴露测试服务。会话有效 8 小时，密码使用 Argon2id。参考 [OWASP 会话指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) 和 [密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)。上线前需自行完成组织的权限、备份和部署审核。
+
+## 现场作业
+
+侧栏「离线作业」下载已保存版本。只在受控设备的 localhost 或 HTTPS 使用，需联网首次打开并等待网页缓存就绪。单个浏览器站点仅支持一个副本。使用独立长口令，勿复用登录密码。按 [Service Worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API/Using_Service_Workers) 缓存界面资源，跳过 API。项目与底图按 [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveKey) 在本机加密存入 IndexedDB。浏览器清理、系统回收空间或丢失口令都可能导致草稿无法恢复。下载者离线期间可凭口令查看该副本，撤权不会远程擦除。
+
+- 选点核对设备，扫码由 [jsQR](https://github.com/cozmo/jsQR) 在浏览器解码照片，亦可手输。设备号在项目内唯一。现场照片每点一张压缩 JPEG，项目编码后合计最多 12 MB，每次保存含完整快照。大项目需分区域管理。
+- 主动点「存本机」。联网后使用原账号手动同步，过期可在另一个标签页重新登录。版本冲突将保留副本，核对差异后人工合并。可导出含图纸与照片的明文 JSON，仅限受控设备人工核对，未实现自动导入。成功同步后清除本机副本。
+- 桌面浏览器模拟窄屏与断网的自动检查不覆盖每种手机相机、系统和离线空间策略。出发前在目标设备实际断网、重开、试存和同步。

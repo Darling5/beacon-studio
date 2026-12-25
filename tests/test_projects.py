@@ -93,3 +93,23 @@ def test_local(c):
         == 403
     )
     assert c.get("/api/projects", headers={"host": "bad.invalid"}).status_code == 400
+
+
+def test_field(c):
+    import base64
+
+    path = "/api/projects/" + create(c)["id"]
+    pts = c.post(path + "/plan", json={"roads": ["R001"]}).json()["points"]
+    v = dict(points=pts, intent={}, revision=1, reason="测试")
+    pts[0].update(installed=True, device="Dev001")
+    pts[1]["device"] = "dev001"
+    assert c.put(path, json=v).status_code == 422
+    pts[1]["device"] = ""
+    pts[0]["photo"] = "https://invalid.test/x"
+    assert c.put(path, json=v).status_code == 422
+    f = planner.io.BytesIO()
+    planner.Image.new("RGB", (24, 24), "blue").save(f, "JPEG")
+    pts[0]["photo"] = (
+        "data:image/jpeg;base64," + base64.b64encode(f.getvalue()).decode()
+    )
+    assert c.put(path, json=v).json()["state"]["points"][0] == pts[0]

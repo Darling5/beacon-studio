@@ -62,6 +62,44 @@ def main():
             p.set_viewport_size({"width": 390, "height": 844})
             expect(p.locator("canvas")).to_be_visible()
             p.screenshot(path="dist/phone.png")
+            p.set_viewport_size({"width": 1440, "height": 900})
+            click("保存")
+            expect(p.get_by_text("已保存至项目中心")).to_be_visible()
+            p.wait_for_function("!!navigator.serviceWorker.controller")
+            click("离线作业")
+            p.get_by_placeholder("离线口令，至少 10 位").fill("testing-only-qr")
+            click("下载已保存版本")
+            expect(p.get_by_text("联网同步")).to_be_visible()
+            p.context.set_offline(True)
+            p.reload()
+            p.get_by_placeholder("离线口令", exact=True).fill("testing-only-qr")
+            click("解锁副本")
+            expect(p.get_by_text("联网同步")).to_be_visible()
+            click("蓝牙")
+            p.locator("canvas").click(position={"x": 175, "y": 254})
+            qr = Path(data) / "device.png"
+            subprocess.run(
+                [
+                    "node",
+                    "-e",
+                    "require('qrcode').toFile(process.argv[1],'DEV-1008')",
+                    str(qr),
+                ],
+                check=True,
+            )
+            captures = p.locator("input[capture]")
+            captures.nth(0).set_input_files(qr)
+            expect(p.get_by_placeholder("手动输入或扫码")).to_have_value("DEV-1008")
+            captures.nth(1).set_input_files(qr)
+            expect(p.get_by_alt_text("现场照片")).to_be_visible()
+            p.get_by_text("现场已安装").click()
+            click("存本机")
+            expect(p.get_by_text("已加密保存到本机")).to_be_visible()
+            p.context.set_offline(False)
+            click("联网同步")
+            expect(p.get_by_text("已同步并清除本机副本")).to_be_visible()
+            p.reload()
+            expect(p.get_by_text("已安装 1 / 50", exact=False)).to_be_visible()
             assert not errors, errors
             b.close()
             print("UI smoke passed")
