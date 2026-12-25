@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir httpx -r requirements.txt -r engine/requirements.
 COPY engine/scripts/ ./engine/scripts/
 COPY engine/schemas/ ./engine/schemas/
 COPY dist/ ./dist/
-COPY VERSION accounts.py experience.py planner.py reports.py run.py studio.py ./
+COPY VERSION capture.py accounts.py experience.py planner.py reports.py run.py studio.py ./
 ENV STUDIO_DATA=/home/studio/data PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
 USER studio
 CMD ["python","run.py"]

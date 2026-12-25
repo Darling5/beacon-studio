@@ -42,7 +42,7 @@ function patch(id: string, values: Partial<Site>) {
   if (!pt || !canEdit.value) return;
   checkpoint();
   Object.assign(pt, values);
-  reason.value = "现场核对";
+  if (reason.value === "设计调整") reason.value = "现场核对";
 }
 async function localSave() {
   const project = p.value!;
@@ -122,6 +122,13 @@ function backup() {
   setTimeout(() => URL.revokeObjectURL(link.href), 5000);
 }
 import Team from "./Team.vue";
+import Acceptance from "./Acceptance.vue";
+import { causes } from "./causes";
+const acceptPanel = ref<InstanceType<typeof Acceptance>>();
+function acceptProject() {
+  logDialog.value?.close();
+  acceptPanel.value?.open();
+}
 import Board from "./Board.vue";
 import {
   api,
@@ -421,6 +428,7 @@ function enter(v: Project) {
   changes.value = [];
   experience.value = undefined;
   p.value = v;
+  v.state.cause ??= "未分类";
   if (!localMode.value) loadStats().catch(() => {});
   sel.value = "";
   mode.value = "select";
@@ -624,6 +632,8 @@ function plan() {
     const data = await api(route() + "/plan", "POST", intent.value);
     checkpoint();
     p.value!.state.points = data.points;
+    p.value!.state.run = data.run;
+    p.value!.state.cause = "未分类";
     notes.value = data.notes;
     step.value = 3;
     sel.value = "";
@@ -737,7 +747,18 @@ watch(sel, (v) => {
         <button class="mobile" @click="sidebar = true"><Menu /></button
         ><strong>{{ p?.name || "规划工作台" }}</strong
         ><span v-if="p" class="tag"
-          >{{ p.info.demo ? "示范项目" : "待核" }} · R{{ p.revision }}</span
+          >{{
+            p.info.demo
+              ? "示范项目"
+              : dirty
+                ? "编辑中"
+                : p.acceptance === "accept"
+                  ? "已验收"
+                  : p.acceptance === "reject"
+                    ? "需返工"
+                    : "待核"
+          }}
+          · R{{ p.revision }}</span
         >
         <div class="fill"></div>
         <small v-if="p" class="desktop">{{
@@ -1267,7 +1288,17 @@ watch(sel, (v) => {
                   <p v-for="n in notes">{{ n }}</p>
                 </details></template
               >
-              <label v-if="canEdit">修改原因<input v-model="reason" /></label>
+              <label v-if="canEdit"
+                >本次点位变更原因<select
+                  class="editCause"
+                  v-model="p.state.cause"
+                >
+                  <option v-for="x in causes">{{ x }}</option>
+                </select></label
+              >
+              <label v-if="canEdit"
+                >版本说明<input v-model="reason" maxlength="200"
+              /></label>
               <button
                 v-if="canPlan"
                 class="lineBtn"
@@ -1326,6 +1357,13 @@ watch(sel, (v) => {
       <button class="close" @click="teamDialog?.close()"><X /></button
       ><Team v-if="user?.role === 'admin' && user.team" :user="user" />
     </dialog>
+    <Acceptance
+      v-if="p && !localMode && ['admin', 'lead'].includes(user?.role || '')"
+      ref="acceptPanel"
+      @decision="p.acceptance = $event"
+      :project="p"
+      :admin="user?.role === 'admin'"
+    />
     <dialog ref="logDialog">
       <div class="row">
         <h2>版本记录</h2>
@@ -1334,6 +1372,15 @@ watch(sel, (v) => {
       <p>
         恢复会新增一个版本，保留原记录。确认仅标记设计基准。保存后选一个版本与当前图对比并导出。
       </p>
+      <button
+        v-if="['admin', 'lead'].includes(user?.role || '')"
+        class="lineBtn"
+        :disabled="dirty"
+        @click="acceptProject"
+      >
+        项目验收与训练授权
+      </button>
+      <p v-if="dirty">请先保存本次修改。</p>
       <div v-for="r in revisions" class="record">
         <b>R{{ r.number }}　{{ r.reason }}</b> <em v-if="r.approved">已确认</em>
         <div>

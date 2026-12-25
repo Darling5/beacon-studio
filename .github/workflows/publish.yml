@@ -46,9 +46,13 @@ jobs:
           c = TestClient(app,headers={"x-studio":"1"})
           j=c.post("/api/projects",data={"name":"test","demo":"true"}).json()
           path='/api/projects/'+j['id']
-          pts=c.post(path+'/plan',json={'roads':['R001','R002']}).json()['points']
-          assert len(pts)==49
-          assert c.put(path,json={'points':pts,'revision':1,'intent':{},'reason':'test'}).status_code==200
+          intent={'roads':['R001','R002']}
+          plan=c.post(path+'/plan',json=intent).json()
+          assert len(plan['points'])==49
+          assert c.put(path,json={**plan,'revision':1,'intent':intent,'reason':'test'}).status_code==200
+          assert c.get(path+'/capture').json()['initial']==49
+          assert c.post(path+'/capture',json={'action':'reject','revision':2,'token':0,'note':'check'}).json()['result']=='reject'
+          assert c.post(path+'/capture',json={'action':'export','revision':2,'token':1}).status_code==403
           with Session(db) as s:
               accounts.insert(s, accounts.Create(name="test",password=secrets.token_urlsafe(),role="admin"), "local")
           PY

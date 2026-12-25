@@ -13,6 +13,8 @@ engine/
 *.png
 *.jpg
 *.pdf
+*.jsonl
+training-data/
 *.dwg
 *.dxf
 *.tsbuildinfo

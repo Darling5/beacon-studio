@@ -22,6 +22,8 @@ with zipfile.ZipFile(
         "run.py",
         "accounts.py",
         "reports.py",
+        "capture.py",
+        "CAPTURE.md",
         "experience.py",
         "compose.yaml",
         "Dockerfile",

@@ -720,3 +720,15 @@ footer button {
 .roadLine.checking {
   background: #e6f2ff;
 }
+
+.editCause {
+  display: block;
+  width: 100%;
+  border: 1px solid #ccdce2;
+  border-radius: 8px;
+  color: #173348;
+  background: white;
+  padding: 9px 10px;
+  margin-top: 6px;
+  font: inherit;
+}

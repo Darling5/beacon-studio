@@ -5,7 +5,77 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 
+def verify_capture(p, url):
+    import io, ezdxf, json
+
+    doc = ezdxf.new(units=6)
+    doc.layers.add("ROAD")
+    for y in (0, 6):
+        doc.modelspace().add_line((0, y), (45, y), dxfattribs={"layer": "ROAD"})
+    out = io.StringIO()
+    doc.write(out)
+    headers = {"X-Studio": "1"}
+    j = p.request.post(
+        url + "/api/projects",
+        headers=headers,
+        multipart={
+            "name": "验收演示区",
+            "settings": json.dumps({"unit": 1}),
+            "file": {
+                "name": "check.dxf",
+                "mimeType": "application/dxf",
+                "buffer": out.getvalue().encode(),
+            },
+        },
+    ).json()
+    path = url + "/api/projects/" + j["id"]
+    intent = {"roads": ["R001"]}
+    result = p.request.post(path + "/plan", headers=headers, data=intent).json()
+    payload = {**result, "intent": intent, "revision": 1, "reason": "设计"}
+    assert p.request.put(path, headers=headers, data=payload).ok
+    assert p.request.post(path + "/history/2/approve", headers=headers).ok
+    payload.update(revision=2, reason="现场")
+    for x in payload["points"]:
+        x["installed"] = True
+    payload["points"][0]["xy"][0] += 14
+    assert p.request.put(path, headers=headers, data=payload).ok
+    p.reload()
+    p.get_by_role("button", name="验收演示区").click()
+    p.get_by_role("button", name="版本", exact=True).click()
+    p.get_by_role("button", name="项目验收与训练授权").click()
+    modal = p.get_by_role("dialog", name="项目验收")
+    modal.get_by_placeholder("记录核对结果或返工原因").fill("已现场核实")
+    modal.get_by_role("button", name="通过验收").click()
+    expect(modal.get_by_text("验收通过", exact=True).first).to_be_visible()
+    modal.get_by_placeholder("同一站点固定使用同一代号").fill("DEMO-001")
+    modal.get_by_role("checkbox").check()
+    grant = modal.get_by_role("button", name="仅授权 R3")
+    expect(grant).to_be_disabled()
+    modal.get_by_role("combobox", name="3/BL-001 变更原因").select_option(
+        label="排水沟"
+    )
+    expect(grant).to_be_enabled()
+    grant.click()
+    expect(modal.get_by_text("已授权导出", exact=True)).to_be_visible()
+    if os.environ.get("STUDIO_CAPTURE_TEST"):
+        p.screenshot(path=os.environ["STUDIO_CAPTURE_TEST"] + ".png")
+    with p.expect_download() as job:
+        modal.get_by_role("button", name="导出 JSONL").click()
+    sample = json.loads(job.value.path().read_text(encoding="utf-8"))
+    assert sample["changes"][0]["cause"] == "排水沟"
+    p.set_viewport_size({"width": 390, "height": 844})
+    assert modal.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    p.once("dialog", lambda d: d.accept())
+    modal.get_by_role("button", name="撤回授权").click()
+    expect(modal.get_by_text("未授权训练", exact=True)).to_be_visible()
+    expect(modal.get_by_role("button", name="导出 JSONL")).to_have_count(0)
+    if os.environ.get("STUDIO_CAPTURE_TEST"):
+        p.screenshot(path=os.environ["STUDIO_CAPTURE_TEST"] + "-phone.png")
+
+
 def main():
+    os.environ.pop("DATABASE_URL", None)
+    os.environ.pop("STUDIO_HOST", None)
     url = "http://127.0.0.1:18765"
     with tempfile.TemporaryDirectory() as data, sync_playwright() as pw:
         proc = subprocess.Popen(
@@ -105,6 +175,7 @@ def main():
             captures.nth(1).set_input_files(qr)
             expect(p.get_by_alt_text("现场照片")).to_be_visible()
             p.get_by_text("现场已安装").click()
+            p.locator(".editCause").select_option(label="路缘变化")
             click("存本机")
             expect(p.get_by_text("已加密保存到本机")).to_be_visible()
             p.context.set_offline(False)
@@ -112,6 +183,12 @@ def main():
             expect(p.get_by_text("已同步并清除本机副本")).to_be_visible()
             p.reload()
             expect(p.get_by_text("已安装 1 / 50", exact=False)).to_be_visible()
+            project_id = p.request.get(url + "/api/projects").json()[0]["id"]
+            audit = p.request.get(
+                url + "/api/projects/" + project_id + "/capture"
+            ).json()
+            assert audit["initial"] == 49 and audit["photos"] == 1
+            assert audit["events"][-1]["cause"] == "路缘变化"
             click("版本")
             p.get_by_role("button", name="对比与导出").nth(1).click()
             expect(p.get_by_text("共 1 个点位变更", exact=False)).to_be_visible()
@@ -123,6 +200,7 @@ def main():
                 assert z.testzip() is None
                 if os.getenv("STUDIO_TEST_PDF"):
                     Path(os.environ["STUDIO_TEST_PDF"]).write_bytes(z.read("draft.pdf"))
+            verify_capture(p, url)
             assert not errors, errors
             b.close()
             print("UI smoke passed")

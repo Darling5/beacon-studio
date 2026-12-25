@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, declarative_base
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import base64, io
 from PIL import Image
-import planner, accounts, reports, experience
+import planner, accounts, reports, experience, capture
 from accounts import Revision, require
 
 ROOT = Path(__file__).resolve().parent
@@ -164,6 +164,8 @@ class Intent(Strict):
 
 
 class Save(Strict):
+    run: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    cause: capture.Cause = "未分类"
     notes: list[str] = Field(default_factory=list, max_length=3000)
     revision: int
     points: list[Site] = Field(max_length=3000)
@@ -216,9 +218,10 @@ def snapshot(s, p, user, reason, keep_image):
     )
 
 
-def save(s, user, p, rev, state, reason, **changes):
+def save(s, user, p, rev, state, reason, cause="未分类", operation="edit", **changes):
     if rev != p.revision:
         raise HTTPException(409, "版本冲突，请先刷新")
+    delta = capture.record(s, p, user, state, cause, operation)
     if not s.get(Revision, (p.id, rev)):
         snapshot(s, p, {"name": "旧版导入"}, "升级前版本", True)
 
@@ -229,6 +232,7 @@ def save(s, user, p, rev, state, reason, **changes):
     )
     if not updated.rowcount:
         raise HTTPException(409, "项目已有新版本，请保留当前草稿并重新载入")
+    s.add(delta)
     s.refresh(p)
     snapshot(s, p, user, reason, "image" in changes)
     s.commit()
@@ -313,7 +317,9 @@ def create(
 
 @app.get("/api/projects/{pid}")
 def read(pid: str, s=Depends(session), user=Depends(actor)):
-    return public(get(s, user, pid))
+    p = get(s, user, pid)
+    last = capture.last(s, p)
+    return {**public(p), "acceptance": last.details["result"] if last else "pending"}
 
 
 @app.get("/api/projects/{pid}/map")
@@ -347,6 +353,7 @@ def calibrate(
         revision,
         dict(points=[], intent=Intent().model_dump()),
         "重新标定",
+        operation="scale",
         info=info,
         image=image,
     )
@@ -383,7 +390,11 @@ def calculate(pid: str, data: Intent, s=Depends(session), user=Depends(actor)):
             tighten,
             data.widths,
         )
-        return dict(points=checked([Site(**v) for v in pts], p.info), notes=notes)
+        points = checked([Site(**v) for v in pts], p.info)
+        run = capture.initial(
+            s, p, user, VERSION, data.model_dump(mode="json"), points, notes, tighten
+        )
+        return dict(points=points, notes=notes, run=run)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
@@ -411,7 +422,9 @@ def edit(pid: str, data: Save, s=Depends(session), user=Depends(actor)):
         intent=data.intent.model_dump(mode="json"),
         notes=data.notes,
     )
-    return save(s, user, p, data.revision, state, data.reason)
+    if data.run:
+        state["run"] = data.run
+    return save(s, user, p, data.revision, state, data.reason, cause=data.cause)
 
 
 @app.get("/api/projects/{pid}/history")
@@ -454,7 +467,15 @@ def restore(
         .limit(1)
     )
     return save(
-        s, user, p, revision, v.state, f"恢复 R{number}", info=v.info, image=img
+        s,
+        user,
+        p,
+        revision,
+        v.state,
+        f"恢复 R{number}",
+        operation="restore",
+        info=v.info,
+        image=img,
     )
 
 
@@ -520,6 +541,8 @@ def withdraw(pid: str, s=Depends(session), user=Depends(actor)):
         s.commit()
     return experience.summary(s, p, Project)
 
+
+capture.routes(app, session, actor, get, Project)
 
 if (ROOT / "dist").is_dir():
     app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="web")

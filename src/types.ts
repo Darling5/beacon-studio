@@ -37,6 +37,7 @@ export type Row = {
 };
 export type Project = {
   base?: string;
+  acceptance?: string;
   id: string;
   name: string;
   revision: number;
@@ -53,7 +54,13 @@ export type Project = {
     page: number;
     pages: number;
   };
-  state: { points: Site[]; intent: Intent; notes?: string[] };
+  state: {
+    run?: string;
+    cause?: string;
+    points: Site[];
+    intent: Intent;
+    notes?: string[];
+  };
 };
 export type User = {
   name: string;
