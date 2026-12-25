@@ -18,6 +18,7 @@ with zipfile.ZipFile(
         "requirements.txt",
         "studio.py",
         "planner.py",
+        "cad.py",
         "evaluate.py",
         "run.py",
         "accounts.py",

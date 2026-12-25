@@ -1,5 +1,66 @@
 <script setup lang="ts">
 import Konva from "konva";
+import { shallowRef, computed } from "vue";
+import { readDrawing, nearest, vectors, type Drawing } from "./cad";
+const doc = shallowRef<Drawing>();
+const panel = ref(false),
+  snap = ref(false),
+  hidden = ref(new Set<string>()),
+  filter = ref(""),
+  cadStatus = ref("");
+const listed = computed(() =>
+  doc.value?.layers.filter((l) =>
+    l.name.toLowerCase().includes(filter.value.toLowerCase()),
+  ),
+);
+function toggle(name: string) {
+  if (hidden.value.has(name)) hidden.value.delete(name);
+  else hidden.value.add(name);
+  paint();
+}
+let ticket = 0;
+async function refreshDrawing() {
+  const id = ++ticket;
+  doc.value = undefined;
+  panel.value = false;
+  hidden.value.clear();
+  filter.value = "";
+  snap.value = false;
+  cadStatus.value = "";
+  if (props.p.base || ![".dwg", ".dxf"].includes(props.p.ext)) return;
+  if (!props.p.info.cad) {
+    cadStatus.value = "旧版简图 · 请用原图新建项目";
+    return;
+  }
+  cadStatus.value = "读取 CAD…";
+  try {
+    const d = await readDrawing(props.p);
+    if (id !== ticket) return;
+    doc.value = d;
+    cadStatus.value = "";
+    paint();
+  } catch (e) {
+    if (id === ticket) cadStatus.value = "矢量图不可用 · 简图";
+  }
+}
+function snapped(pt: XY) {
+  if (!snap.value || !doc.value) return pt;
+  return nearest(
+    doc.value,
+    hidden.value,
+    pt,
+    1 / stage.scaleX(),
+    props.p.info.size,
+  );
+}
+let marker: Konva.Rect | undefined;
+function indicate(pt?: XY) {
+  if (!marker) return;
+  const q = pt && snapped(pt);
+  marker.visible(!!q && q !== pt);
+  if (q) marker.position({ x: q[0], y: q[1] });
+}
+
 import { onMounted, ref, watch, onBeforeUnmount } from "vue";
 import type { Change, Project, XY } from "./types";
 import { Plus, Minus, Maximize, Layers3 } from "lucide-vue-next";
@@ -42,7 +103,10 @@ function reset() {
 function magnify(factor: number, point?: { x: number; y: number }) {
   const center = point || { x: stage.width() / 2, y: stage.height() / 2 };
   const s = stage.scaleX(),
-    k = Math.max(fit * 0.45, Math.min(fit * 18, s * factor));
+    k = Math.max(
+      fit * 0.45,
+      Math.min(fit * (doc.value ? 100 : 18), s * factor),
+    );
   stage.position({
     x: center.x - ((center.x - stage.x()) * k) / s,
     y: center.y - ((center.y - stage.y()) * k) / s,
@@ -78,17 +142,20 @@ function paint() {
     [x0, y0, k] = data.frame,
     u = 1 / stage.scaleX();
   layer.destroyChildren();
-  layer.add(
-    new Konva.Image({
-      image: base,
-      width: w,
-      height: h,
-      listening: false,
-      shadowBlur: 12 * u,
-      shadowColor: "#183142",
-      shadowOpacity: 0.14,
-    }),
-  );
+  if (doc.value)
+    layer.add(vectors(doc.value, hidden.value, u, data.size, props.showScene));
+  else
+    layer.add(
+      new Konva.Image({
+        image: base,
+        width: w,
+        height: h,
+        listening: false,
+        shadowBlur: 12 * u,
+        shadowColor: "#183142",
+        shadowOpacity: 0.14,
+      }),
+    );
   const line = (pts: XY[], color: string, closed = false) =>
     layer.add(
       new Konva.Line({
@@ -269,13 +336,33 @@ function paint() {
       e.cancelBubble = true;
       emit("pick", pt.id);
     });
+    g.on("dragmove", () => indicate([g.x(), g.y()]));
     g.on("dragend", () =>
-      emit("move", pt.id, [
-        Math.max(0, Math.min(w - 1, g.x())),
-        Math.max(0, Math.min(h - 1, g.y())),
-      ]),
+      emit(
+        "move",
+        pt.id,
+        snapped([
+          Math.max(0, Math.min(w - 1, g.x())),
+          Math.max(0, Math.min(h - 1, g.y())),
+        ]),
+      ),
     );
     layer.add(g);
+  }
+  marker = undefined;
+  if (doc.value && snap.value) {
+    marker = new Konva.Rect({
+      width: 12 * u,
+      height: 12 * u,
+      offsetX: 6 * u,
+      offsetY: 6 * u,
+      stroke: "#009e77",
+      strokeWidth: 2 * u,
+      fill: "#0ed99c40",
+      listening: false,
+      visible: false,
+    });
+    layer.add(marker);
   }
   layer.batchDraw();
 }
@@ -303,11 +390,17 @@ onMounted(() => {
     e.evt.preventDefault();
     magnify(e.evt.deltaY > 0 ? 0.86 : 1.16, stage.getPointerPosition()!);
   });
+  stage.on("mousemove", () => {
+    if (!marker || props.mode === "select" || stage.isDragging()) return;
+    const p = stage.getRelativePointerPosition();
+    if (p) indicate([p.x, p.y]);
+  });
+  stage.on("mouseleave dragstart", () => indicate());
   stage.on("click tap", () => {
     const p = stage.getRelativePointerPosition(),
       [w, h] = props.p.info.size;
     if (p && p.x >= 0 && p.y >= 0 && p.x < w && p.y < h)
-      emit("place", [p.x, p.y]);
+      emit("place", snapped([p.x, p.y]));
   });
   resize = new ResizeObserver(() => {
     stage.size({
@@ -318,8 +411,22 @@ onMounted(() => {
   });
   resize.observe(box.value!);
   load();
+  refreshDrawing();
 });
-watch(() => [props.p.id, props.p.revision, props.p.base], load);
+watch(
+  () =>
+    JSON.stringify([
+      props.p.id,
+      props.p.info.cad,
+      props.p.info.frame,
+      props.p.info.cad ? !!props.p.base : props.p.revision,
+    ]),
+  () => {
+    load();
+    refreshDrawing();
+  },
+);
+watch(snap, paint);
 watch(
   () => [
     props.focused,
@@ -334,6 +441,7 @@ watch(
   { deep: true },
 );
 onBeforeUnmount(() => {
+  ticket++;
   resize?.disconnect();
   stage?.destroy();
 });
@@ -349,6 +457,57 @@ onBeforeUnmount(() => {
       <button @click="emit('overlay')" :class="{ active: showScene }">
         <Layers3 />识别图层
       </button>
+      <small v-if="cadStatus">{{ cadStatus }}</small>
+      <template v-if="doc">
+        <button @click="panel = !panel" :class="{ active: panel }">
+          CAD 图层 {{ doc.layers.length - hidden.size }}/{{ doc.layers.length }}
+        </button>
+        <button
+          v-if="!readonly"
+          title="直线端点与中点、轻量多段线顶点、圆心和弧端点"
+          :aria-pressed="snap"
+          :class="{ active: snap }"
+          @click="snap = !snap"
+        >
+          捕捉{{ snap ? "开" : "关" }}
+        </button>
+      </template>
+    </div>
+    <div v-if="panel && doc" class="float cadPanel">
+      <div class="row">
+        <strong>矢量底图</strong><button @click="panel = false">关闭</button>
+      </div>
+      <small
+        >仅影响显示和捕捉。跳过
+        {{ doc.skipped }} 个对象，标注和外参请核对原图。</small
+      >
+      <input v-model="filter" placeholder="搜索图层" />
+      <div class="row">
+        <button
+          @click="
+            hidden.clear();
+            paint();
+          "
+        >
+          全部显示</button
+        ><button
+          @click="
+            hidden = new Set(doc.layers.map((l) => l.name));
+            paint();
+          "
+        >
+          全部隐藏
+        </button>
+      </div>
+      <div class="cadList">
+        <label v-for="l in listed" :key="l.name"
+          ><input
+            type="checkbox"
+            :checked="!hidden.has(l.name)"
+            @change="toggle(l.name)"
+          />{{ l.name }}</label
+        >
+      </div>
     </div>
     <div class="float legend">
       <i class="dot"></i>蓝牙 <i class="dot orange"></i>UWB

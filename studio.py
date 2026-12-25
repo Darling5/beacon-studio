@@ -22,6 +22,7 @@ import base64, io
 from PIL import Image
 import planner, accounts, reports, experience, capture
 from accounts import Revision, require
+import cad, subprocess
 
 ROOT = Path(__file__).resolve().parent
 VERSION = (ROOT / "VERSION").read_text().strip()
@@ -250,7 +251,11 @@ def process(raw, ext, settings, demo=False):
 
 @app.get("/api/me")
 def me(user=Depends(actor)):
-    return {**user, "version": VERSION}
+    return {
+        **user,
+        "version": VERSION,
+        "desktopCad": bool(not TEAM_HOST and not user["team"] and desktop_cad()),
+    }
 
 
 @app.get("/api/projects")
@@ -327,6 +332,76 @@ def image(pid: str, s=Depends(session), user=Depends(actor)):
     return Response(get(s, user, pid).image, media_type="image/png")
 
 
+def desktop_cad():
+    files = sorted(Path("C:/Program Files/Autodesk").glob("AutoCAD */acad.exe"))
+    return files[-1] if files else None
+
+
+def drawing_project(s, user, pid, revision):
+    p = get(s, user, pid)
+    if p.revision != revision:
+        raise HTTPException(409, "项目已更新，请重新打开")
+    if p.ext not in (".dwg", ".dxf"):
+        raise HTTPException(422, "需要 CAD 原图")
+    return p
+
+
+@app.get("/api/projects/{pid}/vectors")
+def vectors(pid: str, revision: int, s=Depends(session), user=Depends(actor)):
+    p = drawing_project(s, user, pid, revision)
+    if not p.info.get("cad"):
+        raise HTTPException(422, "旧版简图，请用原图新建 CAD 项目")
+    try:
+        with planner.lock:
+            return Response(
+                cad.view(p.source, p.ext, p.info), media_type="application/json"
+            )
+    except Exception as exc:
+        raise HTTPException(422, "矢量图读取失败，已保留简图") from exc
+
+
+@app.post("/api/projects/{pid}/drawing")
+def drawing(
+    pid: str,
+    revision: int,
+    action: Literal["download", "open_source", "open_marked"],
+    s=Depends(session),
+    user=Depends(actor),
+):
+    require(user, "plan")
+    p = drawing_project(s, user, pid, revision)
+    if action != "download" and (TEAM_HOST or user["team"] or not desktop_cad()):
+        raise HTTPException(403, "仅本机单人模式可启动 AutoCAD")
+    data = p.source
+    if action != "open_source":
+        try:
+            with planner.lock:
+                data = cad.marked(data, p.ext, p.info, p.state["points"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:140]) from exc
+        except Exception as exc:
+            raise HTTPException(
+                422, "CAD 写入或回读失败，请检查本机 CAD 和图纸"
+            ) from exc
+    if action == "download":
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="marked-R{revision}{p.ext}"'
+            },
+        )
+    folder = DATA / "cad-open" / uuid.uuid4().hex
+    folder.mkdir(parents=True)
+    path = folder / (action[5:] + f"-R{revision}" + p.ext)
+    path.write_bytes(data)
+    try:
+        subprocess.Popen([str(desktop_cad()), str(path.resolve())], cwd=folder)
+    except OSError as exc:
+        raise HTTPException(422, "无法启动本地 AutoCAD") from exc
+    return {"copy": str(path.resolve())}
+
+
 @app.get("/api/projects/{pid}/source")
 def original(pid: str, s=Depends(session), user=Depends(actor)):
     p = get(s, user, pid)
@@ -345,6 +420,33 @@ def calibrate(
     p = get(s, user, pid)
     if p.state["points"] or p.info["demo"]:
         raise HTTPException(409, "已有点位或示例图，请另建项目校准")
+    if p.ext in (".dwg", ".dxf") and data.mark:
+        import math
+
+        meta = p.info.get("cad", {})
+        a, b, x, y, length = data.mark
+        dist = math.hypot(a - x, b - y)
+        w, h = p.info["size"]
+        if data.space != meta.get("space") or not (
+            0 <= a < w
+            and 0 <= x < w
+            and 0 <= b < h
+            and 0 <= y < h
+            and dist > 0.01
+            and length > 0
+        ):
+            raise HTTPException(422, "请在原空间选择两个不同端点，填写实际长度")
+        unit = length * p.info["frame"][2] * (meta.get("unit") or 1) / dist
+        if not 0 < unit <= 100:
+            raise HTTPException(422, "换算超出范围")
+        declared = (
+            cad.METERS.get(meta.get("header"))
+            if data.space.lower() == "model"
+            else None
+        )
+        if declared and abs(unit / declared - 1) < 0.001:
+            unit = declared
+        data.unit = unit
     info, image = process(p.source, p.ext, data)
     return save(
         s,

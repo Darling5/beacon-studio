@@ -732,3 +732,49 @@ footer button {
   margin-top: 6px;
   font: inherit;
 }
+
+.cadPanel {
+  left: 12px;
+  top: 66px;
+  max-height: calc(100% - 125px);
+  width: min(315px, 95%);
+  padding: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  z-index: 3;
+  overflow: auto;
+}
+.cadList {
+  overflow: auto;
+  min-height: 70px;
+}
+.cadList label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cadList input {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.top small {
+  padding-right: 8px;
+}
+@media (max-width: 600px) {
+  .top button {
+    padding: 5px;
+    font-size: 12px;
+  }
+  .top {
+    gap: 0;
+    max-width: 98%;
+    flex-wrap: wrap;
+  }
+  .top svg {
+    display: none;
+  }
+}

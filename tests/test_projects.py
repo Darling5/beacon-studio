@@ -291,3 +291,99 @@ def test_cad_recovery(c):
     assert planner.guide(info, intent)["ready"]
     info["scene"]["楼层"].append({"楼层": "2F"})
     assert planner.guide(info, intent)["action"] == "split"
+
+
+def test_cad_layers_scale_and_roundtrip(c, monkeypatch):
+    import ezdxf, io, json, cad
+
+    doc = ezdxf.new(units=4)
+    doc.layers.add("ROAD")
+    hidden = doc.layers.add("OFF")
+    hidden.off()
+    m = doc.modelspace()
+    for y in (0, 6000):
+        m.add_line((100000, y), (145000, y), dxfattribs={"layer": "ROAD"})
+    m.add_line((0, 0), (10, 10), dxfattribs={"layer": "OFF"})
+    b = doc.blocks.new("example")
+    b.add_circle((0, 0), 500)
+    b.add_text("1F H=3m", height=1000)
+    doc.layers.add("BUILDING")
+    m.add_blockref("example", (120000, 4000), dxfattribs={"layer": "BUILDING"})
+    f = io.StringIO()
+    doc.write(f)
+    raw = f.getvalue().encode()
+    r = c.post(
+        "/api/projects",
+        data={"name": "drawing", "settings": json.dumps({})},
+        files={"file": ("input.dxf", raw)},
+    ).json()
+    path = "/api/projects/" + r["id"]
+    info = r["info"]
+    assert not info["metric"] and info["cad"]["suggested"] == 0.001
+    cad.cache.clear()
+    rows = {l["name"]: l for l in c.get(path + "/vectors?revision=1").json()["layers"]}
+    assert set(rows) == {"ROAD", "BUILDING"}
+    assert rows["BUILDING"]["texts"][0][-1] == "1F H=3m"
+    x, y, k = info["frame"]
+    assert rows["ROAD"]["snaps"][2] == pytest.approx([x + 122500 * k, y])
+    mark = [x + 100000 * k, y, x + 145000 * k, y, 45]
+    assert (
+        c.post(path + "/scale?revision=1", json={"mark": [0, 1, 0, 1, 45]}).status_code
+        == 422
+    )
+    r = c.post(path + "/scale?revision=1", json={"mark": mark}).json()
+    assert r["info"]["cad"]["unit"] == 0.001 and r["info"]["metric"]
+    assert c.get(path + "/vectors?revision=1").status_code == 409
+    x, y, k = r["info"]["frame"]
+    points = [
+        dict(id=kind + "-001", kind=kind, xy=[x + 120 * k, y - j * k], floor="site")
+        for j, kind in enumerate(["BL", "UWB"])
+    ]
+    assert (
+        c.put(
+            path, json=dict(points=points, intent={}, revision=2, reason="layout")
+        ).status_code
+        == 200
+    )
+    assert c.post(path + "/drawing?action=download&revision=2").status_code == 409
+    data = c.post(path + "/drawing?action=download&revision=3")
+    assert data.status_code == 200
+    out = ezdxf.read(io.StringIO(data.content.decode(), newline=None))
+    assert len(out.modelspace().query("LINE")) == 3 and out.units == 4
+    assert len(out.modelspace().query("CIRCLE")) == 2
+    for j, entity in enumerate(out.modelspace().query("CIRCLE")):
+        assert entity.dxf.layer == "STUDIO_" + points[j]["kind"]
+        assert tuple(entity.dxf.center) == pytest.approx((120000, j * 1000, 0))
+    assert c.get(path + "/source").content == raw
+    with pytest.raises(ValueError, match="同名"):
+        cad.marked(data.content, ".dxf", r["info"], points)
+    with pytest.raises(ValueError, match="编号"):
+        cad.marked(raw, ".dxf", r["info"], [{**points[0], "id": "bad\nname"}])
+    calls = []
+    from pathlib import Path
+
+    monkeypatch.setattr(studio, "desktop_cad", lambda: Path("acad.exe"))
+    monkeypatch.setattr(
+        studio.subprocess, "Popen", lambda args, cwd: calls.append(args)
+    )
+    assert c.post(path + "/drawing?action=open_source&revision=3").status_code == 200
+    assert len(calls) == 1 and Path(calls[0][1]).read_bytes() == raw
+    assert c.post(path + "/drawing?action=open_marked&revision=3").status_code == 200
+    assert len(calls) == 2 and Path(calls[1][1]).read_bytes() != raw
+    assert c.get(path + "/source").content == raw
+    monkeypatch.setattr(studio, "desktop_cad", lambda: None)
+    assert c.post(path + "/drawing?action=open_source&revision=3").status_code == 403
+
+
+def test_cad_unit_hint_keeps_conflicts_manual():
+    import cad, ezdxf
+
+    doc = ezdxf.new(units=0)
+    doc.layout().add_mtext("本图尺寸以米计。")
+    assert cad.unit_hint(doc, "Model")[0] == 1
+    assert cad.unit_hint(doc, "Layout1")[0] is None
+    doc.units = 4
+    assert cad.unit_hint(doc, "Model")[0] is None
+    doc.units = 0
+    doc.modelspace().add_text("图中尺寸单位为毫米。")
+    assert cad.unit_hint(doc, "Model")[0] is None

@@ -41,6 +41,20 @@ def verify_capture(p, url):
     assert p.request.put(path, headers=headers, data=payload).ok
     p.reload()
     p.get_by_role("button", name="验收演示区").click()
+    layers = p.get_by_role("button", name="CAD 图层 1/1")
+    layers.click()
+    p.get_by_role("checkbox", name="ROAD").uncheck()
+    expect(p.get_by_role("button", name="CAD 图层 0/1")).to_be_visible()
+    p.get_by_role("checkbox", name="ROAD").check()
+    layers.click()
+    p.get_by_role("button", name="捕捉关").click()
+    expect(p.get_by_role("button", name="捕捉开")).to_be_visible()
+    p.get_by_role("button", name="CAD", exact=True).click()
+    with p.expect_download() as marked:
+        p.get_by_role("button", name="下载带点位的 DXF").click()
+    assert len(ezdxf.readfile(marked.value.path()).modelspace().query("CIRCLE")) == len(
+        payload["points"]
+    )
     p.get_by_role("button", name="版本", exact=True).click()
     p.get_by_role("button", name="项目验收与训练授权").click()
     modal = p.get_by_role("dialog", name="项目验收")

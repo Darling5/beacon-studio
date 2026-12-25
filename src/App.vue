@@ -428,6 +428,8 @@ function enter(v: Project) {
   changes.value = [];
   experience.value = undefined;
   p.value = v;
+  unit.value = String(v.info.cad?.unit || "");
+  space.value = v.info.cad?.space || "Model";
   v.state.cause ??= "未分类";
   if (!localMode.value) loadStats().catch(() => {});
   sel.value = "";
@@ -435,7 +437,7 @@ function enter(v: Project) {
   overlay.value = false;
   sidebar.value = false;
   step.value = v.state.points.length || !canPlan.value ? 3 : 0;
-  if (!v.state.points.length && !v.state.intent.roads.length)
+  if (!v.info.cad && !v.state.points.length && !v.state.intent.roads.length)
     intent.value.roads = v.info.scene.道路
       .filter((x) => x.等级 === "较强")
       .map((r) => r.编号);
@@ -550,6 +552,24 @@ function move(id: string, xy: XY) {
 }
 function place(xy: XY) {
   const t = mode.value;
+  if (
+    (t === "BL" || t === "UWB") &&
+    p.value?.info.cad &&
+    !p.value.info.metric &&
+    !p.value.state.points.length &&
+    canPlan.value &&
+    !localMode.value
+  ) {
+    if (
+      !confirm(
+        "比例待核。保存点位后无法直接重新标定。仍要按未标定坐标手动添加？",
+      )
+    ) {
+      step.value = 0;
+      mode.value = "select";
+      return;
+    }
+  }
   if (t === "select") {
     sel.value = "";
     return;
@@ -594,7 +614,57 @@ function remove() {
   );
   sel.value = "";
 }
+const cadDialog = ref<HTMLDialogElement>();
+const canMark = computed(
+  () =>
+    !!(
+      p.value?.info.cad?.space.toLowerCase() === "model" &&
+      p.value.info.metric &&
+      p.value.state.points.length &&
+      !dirty.value
+    ),
+);
+function rawPosition(pt: XY) {
+  const [x, y, k] = p.value!.info.frame;
+  const scale = k * (p.value!.info.cad?.unit || 1);
+  return [(pt[0] - x) / scale, (y - pt[1]) / scale]
+    .map((n) => n.toFixed(4))
+    .join(" , ");
+}
+function cadAction(action: string) {
+  if (!p.value || busy.value) return;
+  const doc = p.value;
+  cadDialog.value?.close();
+  work(async () => {
+    const url =
+      route() + "/drawing?revision=" + doc.revision + "&action=" + action;
+    if (action !== "download") {
+      await api(url, "POST");
+      notify("已请求 AutoCAD 打开本机副本");
+      return;
+    }
+    const res = await fetch("/api/" + url, {
+      method: "POST",
+      headers: { "X-Studio": "1" },
+    });
+    if (!res.ok) throw Error((await res.json()).detail);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = "marked-R" + doc.revision + doc.ext;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  });
+}
 function calibrate() {
+  if (
+    mode.value === "mark" &&
+    (marks.value.length !== 2 || !(length.value > 0))
+  ) {
+    error.value = "请选两个端点并填入实际长度";
+    return;
+  }
+  if (dirty.value && !confirm("重新识图会重置未保存的规划范围。继续？")) return;
+
   work(async () => {
     const v = await api(
       route() + "/scale?revision=" + p.value!.revision,
@@ -604,7 +674,7 @@ function calibrate() {
         unit: unit.value ? +unit.value : null,
         space: space.value,
         mark:
-          marks.value.length === 2
+          mode.value === "mark" && marks.value.length === 2
             ? [...marks.value.flat(), length.value]
             : null,
       },
@@ -771,6 +841,12 @@ watch(sel, (v) => {
           title="下载原图"
           ><FileDown
         /></a>
+        <button
+          v-if="p && !localMode && canPlan && ['.dwg', '.dxf'].includes(p.ext)"
+          @click="cadDialog?.showModal()"
+        >
+          CAD
+        </button>
         <button v-if="p && !localMode" @click="work(versions)">版本</button
         ><button
           v-if="p && canEdit"
@@ -892,14 +968,65 @@ watch(sel, (v) => {
                   <Ruler />{{ p.info.metric ? "重新标定" : "补充比例" }}
                 </summary>
                 <template v-if="['.dwg', '.dxf'].includes(p.ext)"
-                  ><label>空间<input v-model="space" /></label
+                  ><p v-if="p.info.cad" class="advice">
+                    {{
+                      p.ext === ".dwg"
+                        ? "本机 AutoCAD 已转换 DWG"
+                        : "已读取 DXF"
+                    }}
+                    · {{ p.info.cad.space }}<br />
+                    {{
+                      p.info.cad.evidence +
+                      (p.info.cad.suggested
+                        ? "，建议 " +
+                          p.info.cad.suggested +
+                          " 米/单位，请核实模型尺寸。"
+                        : "")
+                    }}
+                  </p>
+                  <button
+                    v-if="p.info.cad?.suggested"
+                    @click="
+                      unit = String(p.info.cad.suggested);
+                      mode = 'select';
+                      marks = [];
+                      space = p.info.cad.space;
+                      calibrate();
+                    "
+                  >
+                    采用建议单位并重新识图
+                  </button>
+                  <label
+                    >空间<input
+                      v-model="space"
+                      list="cad-spaces"
+                      @input="
+                        marks = [];
+                        mode = 'select';
+                      "
+                  /></label>
+                  <datalist id="cad-spaces">
+                    <option
+                      v-for="s in p.info.cad?.spaces"
+                      :value="s"
+                    /></datalist
                   ><label
                     >每图单位米<input
                       v-model="unit"
                       type="number"
+                      @input="
+                        marks = [];
+                        mode = 'select';
+                      "
+                      step="any"
                       placeholder="毫米图填 0.001" /></label
                 ></template>
-                <template v-else
+                <template
+                  v-if="
+                    !p.info.cad
+                      ? !['.dwg', '.dxf'].includes(p.ext)
+                      : space === p.info.cad.space
+                  "
                   ><button
                     @click="
                       mode = 'mark';
@@ -907,7 +1034,7 @@ watch(sel, (v) => {
                     "
                   >
                     点选已知线段 · {{ marks.length }} / 2</button
-                  ><label
+                  ><label v-if="mode === 'mark'"
                     >实际长度（米）<input
                       type="number"
                       v-model.number="length" /></label
@@ -993,6 +1120,10 @@ watch(sel, (v) => {
               </button>
               <template v-if="intent.method !== 'UWB'"
                 ><h3>道路范围</h3>
+                <p v-if="p.info.cad && p.info.scene.道路.length" class="advice">
+                  CAD
+                  可能包含详图和场外道路。请先点「定位」核实范围，再勾选要布点的路段。隐藏图层不会取消选择。
+                </p>
                 <p v-if="!p.info.scene.道路.length">
                   未识别到可靠道路。请核对标定后，可标出直路的中心线与实测净宽。
                 </p>
@@ -1242,7 +1373,12 @@ watch(sel, (v) => {
                     maxlength="320"
                 /></label>
                 <p>
-                  底图像素　{{ item.xy.map((x) => x.toFixed(1)).join(" , ") }}
+                  {{
+                    p.info.cad
+                      ? "CAD 坐标　" + rawPosition(item.xy)
+                      : "底图像素　" +
+                        item.xy.map((x) => x.toFixed(1)).join(" , ")
+                  }}
                 </p>
                 <button v-if="canEdit" class="danger" @click="remove">
                   <Trash2 />删除点位
@@ -1410,6 +1546,50 @@ watch(sel, (v) => {
           确认设计
         </button>
       </div>
+    </dialog>
+    <dialog ref="cadDialog">
+      <template v-if="p">
+        <div class="row">
+          <h2>CAD 图纸 · R{{ p.revision }}</h2>
+          <button @click="cadDialog?.close()"><X /></button>
+        </div>
+        <p>只处理副本，原图不变。网页中隐藏的图层仍保留。</p>
+        <button
+          class="lineBtn"
+          v-if="user?.desktopCad"
+          @click="cadAction('open_source')"
+        >
+          用 AutoCAD 打开原图副本
+        </button>
+        <p v-if="!canMark">
+          {{
+            dirty
+              ? "请先保存当前修改。"
+              : !p.info.cad
+                ? "旧项目缺少坐标信息，请用原图新建 CAD 项目。"
+                : "标定 Model 空间并保存点位后可导出。"
+          }}
+        </p>
+        <template v-else>
+          <p>
+            将 {{ p.state.points.length }} 个已保存点位写入独立图层并回读校验。
+          </p>
+          <button class="primary wide" @click="cadAction('download')">
+            下载带点位的 {{ p.ext.slice(1).toUpperCase() }}
+          </button>
+          <button
+            v-if="user?.desktopCad"
+            class="lineBtn"
+            @click="cadAction('open_marked')"
+          >
+            用 AutoCAD 打开带点副本
+          </button>
+        </template>
+        <p v-if="user?.desktopCad">
+          仅打开可信图纸。副本保存在本机数据目录的 cad-open
+          文件夹，桌面修改不会自动同步回来。
+        </p>
+      </template>
     </dialog>
     <dialog ref="upload" @close="error = ''">
       <form @submit.prevent="create()">

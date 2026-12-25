@@ -15,6 +15,7 @@ from scripts.scene_detect import floor_key
 from scripts.plan_uwb import plan
 from scripts.plan_bluetooth import survey
 from scripts.render_preview import font
+import cad as drawing
 
 lock = threading.Lock()
 
@@ -102,7 +103,7 @@ def parse(raw, ext, settings, demo=False):
     with tempfile.TemporaryDirectory() as folder, lock:
         src = Path(folder) / ("drawing" + ext)
         src.write_bytes(raw)
-        media = {}
+        media = {"include_cad": cad}
         r = scene_workflow(
             src, opts, "识图", settings["page"] if ext == ".pdf" else None, None, media
         )
@@ -119,7 +120,7 @@ def parse(raw, ext, settings, demo=False):
             dict(编号="R001", 坐标=[[10, 64.7], [150, 64.7]], 净宽=6, 等级="较强"),
             dict(编号="R002", 坐标=[[10, 20.3], [150, 20.3]], 净宽=10, 等级="较强"),
         ]
-    return dict(
+    info = dict(
         size=list(im.size),
         frame=[x0, y0, k],
         metric=r["坐标单位"] == "米",
@@ -131,7 +132,11 @@ def parse(raw, ext, settings, demo=False):
         estimate=bool(cal and cal.get("可信度") != "已知尺寸"),
         interval=cal.get("每米像素参考范围"),
         demo=demo,
-    ), buf.getvalue()
+    )
+    if cad:
+        with lock:
+            drawing.metadata(raw, ext, info, media["cad_doc"], settings)
+    return info, buf.getvalue()
 
 
 def roads_for(info, intent):

@@ -45,6 +45,14 @@ export type Project = {
   info: {
     size: XY;
     frame: [number, number, number];
+    cad?: {
+      space: string;
+      spaces: string[];
+      unit: number | null;
+      header: number;
+      evidence: string;
+      suggested: number | null;
+    };
     scene: Record<string, Row[]>;
     warnings: string[];
     estimate: boolean;
@@ -66,6 +74,7 @@ export type User = {
   name: string;
   role: string;
   team: boolean;
+  desktopCad?: boolean;
   version: string;
   org: string;
 };
